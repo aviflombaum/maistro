@@ -30,17 +30,17 @@ describe("Rex terminal adapter & converged TerminalAdapter registry", () => {
         foreground: {
           pid: 8571,
           name: "agy",
-          path: "/Users/avi/.local/bin/agy",
+          path: "/Users/dev/.local/bin/agy",
           argv0: "agy",
-          cwd: "/Users/avi/Development/code/AI/maistro",
+          cwd: "/Users/dev/Development/code/AI/maistro",
         },
-        ancestors: [{ pid: 8253, name: "zsh", argv0: "-zsh", cwd: "/Users/avi" }],
+        ancestors: [{ pid: 8253, name: "zsh", argv0: "-zsh", cwd: "/Users/dev" }],
       }),
     ).toEqual({
       agent: "antigravity",
       displayName: "Antigravity",
       pid: 8571,
-      cwd: "/Users/avi/Development/code/AI/maistro",
+      cwd: "/Users/dev/Development/code/AI/maistro",
     });
 
     // When a CLI agent spawns a child command like `bun test`, ancestor classification still finds it
@@ -50,7 +50,7 @@ describe("Rex terminal adapter & converged TerminalAdapter registry", () => {
           pid: 9999,
           name: "bun",
           argv0: "bun",
-          cwd: "/Users/avi/Development/code/AI/maistro/.worktrees/rex-support",
+          cwd: "/Users/dev/Development/code/AI/maistro/.worktrees/rex-support",
         },
         ancestors: [
           {
@@ -58,7 +58,7 @@ describe("Rex terminal adapter & converged TerminalAdapter registry", () => {
             name: "claude",
             path: "/opt/homebrew/bin/claude",
             argv0: "claude",
-            cwd: "/Users/avi/Development/code/AI/maistro/.worktrees/rex-support",
+            cwd: "/Users/dev/Development/code/AI/maistro/.worktrees/rex-support",
           },
         ],
       }),
@@ -66,7 +66,7 @@ describe("Rex terminal adapter & converged TerminalAdapter registry", () => {
       agent: "claude",
       displayName: "Claude",
       pid: 8888,
-      cwd: "/Users/avi/Development/code/AI/maistro/.worktrees/rex-support",
+      cwd: "/Users/dev/Development/code/AI/maistro/.worktrees/rex-support",
     });
 
     // Fallback to OSC 7501 program_status effective_app
@@ -85,7 +85,7 @@ describe("Rex terminal adapter & converged TerminalAdapter registry", () => {
     // Plain shell returns null
     expect(
       classifyRexAgent({
-        foreground: { pid: 100, name: "zsh", argv0: "-zsh", cwd: "/Users/avi" },
+        foreground: { pid: 100, name: "zsh", argv0: "-zsh", cwd: "/Users/dev" },
       }),
     ).toBeNull();
   });
@@ -103,7 +103,7 @@ describe("Rex terminal adapter & converged TerminalAdapter registry", () => {
       deriveRexWorkspaceName({
         sessionLabel: "misty-cliff",
         windowLabel: "Window 58c7c10a",
-        cwd: "/Users/avi/Development/code/AI/maistro/.worktrees/rex-support",
+        cwd: "/Users/dev/Development/code/AI/maistro/.worktrees/rex-support",
       }),
     ).toBe("maistro/rex-support");
 
@@ -111,7 +111,7 @@ describe("Rex terminal adapter & converged TerminalAdapter registry", () => {
       deriveRexWorkspaceName({
         sessionLabel: "misty-cliff",
         windowLabel: "Window 58c7c10a",
-        cwd: "/Users/avi/Development/code/AI/maistro",
+        cwd: "/Users/dev/Development/code/AI/maistro",
       }),
     ).toBe("maistro");
 
