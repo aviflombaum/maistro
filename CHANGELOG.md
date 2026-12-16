@@ -8,12 +8,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- **First-class Rex terminal support & converged `TerminalAdapter` layer:** Detect Rex (`REX_BLOCK` / `TERM_PROGRAM=rex`) via `rex whoami --autostart=false`, discover live agents natively via `block.process` and OSC 7501 `program_status` (working/waiting/running) with zero `ps`/TTY scraping, jump directly to Rex panes (`session.focus_block` + macOS client `session.select`), and dispatch atomic `maistro claim` prompts via `block.event` paste + `rex send-key enter`. Converged `cmux`, `ghostty`, and `rex` behind a lightweight `TerminalAdapter` registry in `src/terminals/`.
 - **First-class Ghostty terminal support:** Detect Ghostty (`TERM_PROGRAM=ghostty` / `GHOSTTY_SURFACE_ID`) via ancestor-TTY matching against Ghostty's native macOS AppleScript/JXA dictionary (`Ghostty.sdef`), discover live CLI agents (`agy`, `claude`, `codex`, `opencode`, `pi`) in Ghostty tabs alongside `cmux`, jump directly to Ghostty panes from the Live Agents sidebar and screen header, and dispatch execute/Q&A/artifact wake commands (`maistro claim <jobId>`) via native `input text` + `send key "enter"` with shell-only pane protection. [#12](https://github.com/aviflombaum/maistro/pull/12)
 
 ### Changed
 
 - Share optional Claude, Codex and Antigravity delegates across harnesses. Setup refreshes managed copies while preserving personal edits. Claude delegation defaults to Opus and all three skills ask agents to report the actual model. [#11](https://github.com/aviflombaum/maistro/pull/11)
-- `maistro setup`, `maistro doctor`, and `scripts/install.sh` now recognize either **Ghostty** or **`cmux`** (or both side-by-side) for Live Agents & dispatch instead of requiring `cmux` alone. [#12](https://github.com/aviflombaum/maistro/pull/12)
+- `maistro setup`, `maistro doctor`, and `scripts/install.sh` now recognize **Ghostty**, **Rex**, and **`cmux`** (or any combination side-by-side) for Live Agents & dispatch instead of requiring `cmux` alone. [#12](https://github.com/aviflombaum/maistro/pull/12)
 
 ### Removed
 

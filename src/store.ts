@@ -440,7 +440,7 @@ function normalizeProvenance(raw: ScreenProvenance | undefined): ScreenProvenanc
     "cmuxSurfaceId",
   ];
   let hasAny = false;
-  if (raw.terminal === "cmux" || raw.terminal === "ghostty") {
+  if (raw.terminal === "cmux" || raw.terminal === "ghostty" || raw.terminal === "rex") {
     out.terminal = raw.terminal;
     hasAny = true;
   }
@@ -580,6 +580,7 @@ function mapDispatchJobRow(row: DispatchJobRow): DispatchJobRecord {
     row.dispatched_via === "waiter" ||
     row.dispatched_via === "cmux" ||
     row.dispatched_via === "ghostty" ||
+    row.dispatched_via === "rex" ||
     row.dispatched_via === "queued"
       ? row.dispatched_via
       : undefined;
@@ -1980,7 +1981,7 @@ export class PaletteStore {
     targetSessionId?: string;
     targetWorkspaceId?: string;
     targetSurfaceId?: string;
-    dispatchedVia?: "waiter" | "cmux" | "ghostty" | "queued";
+    dispatchedVia?: "waiter" | "cmux" | "ghostty" | "rex" | "queued";
     leaseExpiresAt?: number;
     lastError?: string;
   }): DispatchJobRecord {
@@ -2079,7 +2080,7 @@ export class PaletteStore {
     id: string,
     patch: {
       status?: DispatchJobStatus;
-      dispatchedVia?: "waiter" | "cmux" | "ghostty" | "queued" | null;
+      dispatchedVia?: "waiter" | "cmux" | "ghostty" | "rex" | "queued" | null;
       leaseExpiresAt?: number | null;
       incrementAttempts?: boolean;
       lastError?: string | null;

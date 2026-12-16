@@ -140,7 +140,7 @@ export interface PaletteSpec {
   [key: string]: unknown;
 }
 
-export type TerminalProvider = "cmux" | "ghostty";
+export type TerminalProvider = "cmux" | "ghostty" | "rex";
 
 export interface ScreenProvenance {
   cwd?: string;
@@ -277,7 +277,7 @@ export type ItemPriority = "p0" | "p1" | "p2" | "p3";
 
 export interface ItemExecution {
   state: ItemExecState;
-  dispatched?: "waiter" | "cmux" | "ghostty" | "queued";
+  dispatched?: "waiter" | "cmux" | "ghostty" | "rex" | "queued";
   updatedAt: number;
   summary?: string;
 }
@@ -403,7 +403,7 @@ export interface DispatchJobRecord {
   targetSessionId?: string;
   targetWorkspaceId?: string;
   targetSurfaceId?: string;
-  dispatchedVia?: "waiter" | "cmux" | "ghostty" | "queued";
+  dispatchedVia?: "waiter" | "cmux" | "ghostty" | "rex" | "queued";
   leaseExpiresAt?: number;
   claimedByPid?: number;
   claimedBySession?: string;

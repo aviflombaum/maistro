@@ -8,12 +8,13 @@ import { getDefaultPort, getSocketPath, getStateDir, loadConfig } from "./config
 import { buildOpenUiArgs, resolveNotificationOpenUrl } from "./open-ui.ts";
 import { PaletteStore } from "./store.ts";
 import {
+  dispatchTerminalPrompt,
   focusTerminalTarget,
-  isGhosttyRunning,
-  listGhosttyTerminals,
-  pollGhosttyLiveAgents,
+  getTerminalDisplayName,
+  isTerminalProvider,
+  isTerminalProviderAvailable,
+  pollAllLiveAgents,
   resolveScreenTerminalTarget,
-  sendGhosttyPrompt,
 } from "./terminals/index.ts";
 import { withReply, type ReplyUpdate } from "./replies.ts";
 import { classifyBlocks } from "./blocks.ts";
@@ -524,17 +525,20 @@ function attachWaiterStatus(screen: ScreenRecord): ScreenRecord {
   let provenance = screen.provenance;
   if (provenance) {
     const cmuxWsId = provenance.cmuxWorkspaceId;
-    const resolvedCmuxName = cmuxWsId ? cachedCmuxWorkspaceNames.get(cmuxWsId) : undefined;
-    const ghosttyKey = provenance.terminalSurfaceId || provenance.terminalWorkspaceId;
-    const resolvedGhosttyName =
-      provenance.terminal === "ghostty" && ghosttyKey
-        ? cachedGhosttyWorkspaceNames.get(ghosttyKey)
+    const resolvedCmuxName = cmuxWsId
+      ? cachedWorkspaceNamesByProvider.get("cmux")?.get(cmuxWsId)
+      : undefined;
+    const termProvider = provenance.terminal;
+    const termKey = provenance.terminalSurfaceId || provenance.terminalWorkspaceId;
+    const resolvedTermName =
+      termProvider && termKey
+        ? cachedWorkspaceNamesByProvider.get(termProvider)?.get(termKey)
         : undefined;
     if (resolvedCmuxName && !provenance.cmuxWorkspaceName) {
       provenance = { ...provenance, cmuxWorkspaceName: resolvedCmuxName };
     }
-    if (resolvedGhosttyName && !provenance.terminalWorkspaceName) {
-      provenance = { ...provenance, terminalWorkspaceName: resolvedGhosttyName };
+    if (resolvedTermName && !provenance.terminalWorkspaceName) {
+      provenance = { ...provenance, terminalWorkspaceName: resolvedTermName };
     }
   }
   return {
@@ -584,7 +588,7 @@ function closeWaitersIfTerminal(screen: ScreenRecord | null | undefined): void {
 async function wakeJobViaCmux(
   job: DispatchJobRecord,
   opts: { forcePaste?: boolean } = {},
-): Promise<{ dispatched: "cmux" | "ghostty" | "queued"; target?: string; warning?: string }> {
+): Promise<{ dispatched: TerminalProvider | "queued"; target?: string; warning?: string }> {
   const screen = store.getScreen(job.screenId);
   if (!screen || isTerminalForWaiter(screen)) {
     store.updateDispatchJob(job.id, { status: "cancelled", leaseExpiresAt: null });
@@ -593,10 +597,13 @@ async function wakeJobViaCmux(
 
   const terminalTarget = resolveScreenTerminalTarget(screen.provenance);
 
-  // First-class Ghostty dispatch path (atomic 1-line `maistro claim <jobId>` wake poke)
-  if (terminalTarget?.provider === "ghostty") {
+  // Unified non-cmux terminal adapter dispatch path (Ghostty, Rex — atomic 1-line `maistro claim <jobId>` wake poke)
+  if (terminalTarget && terminalTarget.provider !== "cmux") {
+    const provider = terminalTarget.provider;
+    const providerLabel = getTerminalDisplayName(provider);
     const surfaceId = job.targetSurfaceId || terminalTarget.surfaceId;
-    if (!surfaceId || process.env.MAISTRO_DEV === "1" || !isGhosttyRunning()) {
+    const workspaceId = job.targetWorkspaceId || terminalTarget.workspaceId;
+    if (!surfaceId || !isTerminalProviderAvailable(provider)) {
       store.updateDispatchJob(job.id, {
         status: "queued",
         dispatchedVia: "queued",
@@ -606,9 +613,10 @@ async function wakeJobViaCmux(
     }
 
     const liveAgents = await pollCmuxLiveAgents();
-    const liveOnSurface = liveAgents.find((a) => a.provider === "ghostty" && a.surfaceId === surfaceId);
-    if (!liveOnSurface && cachedGhosttyTerminalIds.has(surfaceId)) {
-      const shellSummary = "Agent is no longer running in that Ghostty pane";
+    const liveOnSurface = liveAgents.find((a) => a.provider === provider && a.surfaceId === surfaceId);
+    const knownSurfaces = cachedKnownSurfaceIdsByProvider.get(provider);
+    if (!liveOnSurface && knownSurfaces?.has(surfaceId)) {
+      const shellSummary = `Agent is no longer running in that ${providerLabel} pane`;
       store.updateDispatchJob(job.id, {
         status: "queued",
         dispatchedVia: "queued",
@@ -632,27 +640,33 @@ async function wakeJobViaCmux(
     }
 
     const wakePayload = buildOneLineClaimPoke(job.id, job.screenId, job.kind);
-    const res = sendGhosttyPrompt(surfaceId, wakePayload, true);
+    const res = dispatchTerminalPrompt({
+      provider,
+      workspaceId,
+      surfaceId,
+      harness: job.targetHarness || screen.provenance?.harness,
+      prompt: wakePayload,
+    });
     if (res.ok) {
       store.updateDispatchJob(job.id, {
         status: "poked",
-        dispatchedVia: "ghostty",
+        dispatchedVia: provider,
         leaseExpiresAt: null,
         incrementAttempts: true,
         lastError: null,
       });
       if (job.itemIds.length > 0 && job.kind === "execute") {
         const now = Date.now();
-        const itemStates: Record<string, { state: "running"; dispatched: "ghostty"; updatedAt: number }> = {};
+        const itemStates: Record<string, { state: "running"; dispatched: TerminalProvider; updatedAt: number }> = {};
         for (const itemId of job.itemIds) {
-          itemStates[itemId] = { state: "running", dispatched: "ghostty", updatedAt: now };
+          itemStates[itemId] = { state: "running", dispatched: provider, updatedAt: now };
         }
         store.updateScreen(job.screenId, { itemStates });
       }
-      return { dispatched: "ghostty", target: surfaceId };
+      return { dispatched: provider, target: surfaceId };
     }
 
-    const summary = `Ghostty dispatch unavailable (${res.error || "failed"})`;
+    const summary = `${providerLabel} dispatch unavailable (${res.error || "failed"})`;
     const warning = `${summary} — queued & copied prompt instead.`;
     store.updateDispatchJob(job.id, {
       status: "queued",
@@ -691,7 +705,7 @@ async function wakeJobViaCmux(
     const liveOnSurface = liveAgents.find((a) => a.surfaceId === cmuxSurfaceId);
     if (liveOnSurface) {
       effectiveHarness = liveOnSurface.agent || effectiveHarness;
-    } else if (cachedCmuxTerminalSurfaceIds.has(cmuxSurfaceId)) {
+    } else if (cachedKnownSurfaceIdsByProvider.get("cmux")?.has(cmuxSurfaceId)) {
       const shellSummary = "Agent is no longer running in that cmux pane";
       store.updateDispatchJob(job.id, {
         status: "queued",
@@ -952,74 +966,10 @@ function computeUiBuildHash(): string {
 
 let currentUiBuildHash = computeUiBuildHash();
 let cachedLiveAgents: LiveAgentSession[] = [];
-let cachedCmuxWorkspaceNames = new Map<string, string>();
-let cachedCmuxTerminalSurfaceIds = new Set<string>();
-let cachedGhosttyWorkspaceNames = new Map<string, string>();
-let cachedGhosttyTerminalIds = new Set<string>();
+let cachedWorkspaceNamesByProvider = new Map<TerminalProvider, Map<string, string>>();
+let cachedKnownSurfaceIdsByProvider = new Map<TerminalProvider, Set<string>>();
 let lastLiveAgentsSig = "";
 const synthesizedAgentFirstSeen = new Map<string, number>();
-
-interface TtyAgentInfo {
-  agent: string;
-  displayName: string;
-  pid: number;
-}
-
-function classifyCliAgentProcess(args: string): { agent: string; displayName: string } | null {
-  const trimmed = args.trim();
-  if (!trimmed) return null;
-  const tokens = trimmed.split(/\s+/);
-  const binPath = tokens[0] || "";
-  const base = binPath.split("/").pop()?.toLowerCase() || "";
-  const sub = (tokens[1] || "").toLowerCase();
-
-  if (base === "codex") {
-    if (sub === "app-server" || sub === "daemon") return null;
-    return { agent: "codex", displayName: "Codex" };
-  }
-  if (base === "claude") {
-    if (sub === "daemon" || sub === "bg-pty-host" || sub === "bg-spare") return null;
-    return { agent: "claude", displayName: "Claude" };
-  }
-  if (base === "agy" || base === "antigravity") {
-    return { agent: "antigravity", displayName: "Antigravity" };
-  }
-  if (base === "opencode") {
-    return { agent: "opencode", displayName: "OpenCode" };
-  }
-  if (base === "pi") {
-    return { agent: "pi", displayName: "Pi" };
-  }
-  return null;
-}
-
-async function pollOutput(cmd: string[], timeout = 2000) {
-  const proc = Bun.spawn(cmd, {
-    env: { ...process.env, CMUX_QUIET: "1" },
-    stdin: "ignore", stdout: "pipe", stderr: "ignore", timeout, killSignal: "SIGKILL",
-  });
-  const [exit, output] = await Promise.all([proc.exited, new Response(proc.stdout).text()]);
-  return exit === 0 ? output : null;
-}
-
-async function detectLiveAgentsByTty(): Promise<Map<string, TtyAgentInfo>> {
-  const byTty = new Map<string, TtyAgentInfo>();
-  try {
-    const psRes = await pollOutput(["/bin/ps", "-eo", "pid=,tty=,args="], 1500);
-    if (!psRes) return byTty;
-    for (const line of psRes.split(/\r?\n/)) {
-      const m = line.match(/^\s*(\d+)\s+(\S+)\s+(.+)$/);
-      if (!m) continue;
-      const pid = Number(m[1]);
-      const tty = m[2]!.replace(/^\/dev\//, "");
-      if (!tty || tty === "??" || tty === "?") continue;
-      const info = classifyCliAgentProcess(m[3]!);
-      if (!info) continue;
-      byTty.set(tty, { ...info, pid });
-    }
-  } catch {}
-  return byTty;
-}
 
 let currentPoll: Promise<LiveAgentSession[]> | undefined;
 
@@ -1028,185 +978,12 @@ function pollCmuxLiveAgents() {
 }
 
 async function readCmuxLiveAgents(): Promise<LiveAgentSession[]> {
-  const cmuxBin = getCmuxBin();
-  const ghosttyEnabled = process.env.MAISTRO_DEV !== "1" && isGhosttyRunning();
-  if (!cmuxBin && !ghosttyEnabled) return cachedLiveAgents;
   try {
-    const bySurface = new Map<string, LiveAgentSession>();
-    const nextNameMap = new Map<string, string>();
-    const terminalSurfaces: Array<{
-      workspaceId: string;
-      workspaceName: string;
-      selected: boolean;
-      surfaceId: string;
-      tty: string;
-    }> = [];
-    const historicalBySurface = new Map<
-      string,
-      { sessionId: string; agent: string; cwd?: string; updatedAt: number }
-    >();
-
-    if (cmuxBin) {
-      const treeRes = await pollOutput([cmuxBin, "tree", "--all", "--id-format", "both", "--json"]);
-      if (treeRes) {
-        const tree = JSON.parse(treeRes) as {
-          windows?: Array<{
-            workspaces?: Array<{
-              id?: string;
-              title?: string;
-              selected?: boolean;
-              panes?: Array<{
-                surfaces?: Array<{
-                  id?: string;
-                  type?: string;
-                  tty?: string | null;
-                  title?: string;
-                }>;
-              }>;
-            }>;
-          }>;
-        };
-
-        const openWorkspaces = new Map<string, { name: string; selected: boolean }>();
-        for (const win of tree.windows ?? []) {
-          for (const ws of win.workspaces ?? []) {
-            if (!ws.id) continue;
-            const name = (ws.title || "Workspace").trim();
-            const selected = Boolean(ws.selected);
-            openWorkspaces.set(ws.id, { name, selected });
-            nextNameMap.set(ws.id, name);
-            for (const pane of ws.panes ?? []) {
-              for (const surf of pane.surfaces ?? []) {
-                if (!surf.id || surf.type !== "terminal" || !surf.tty) continue;
-                terminalSurfaces.push({
-                  workspaceId: ws.id,
-                  workspaceName: name,
-                  selected,
-                  surfaceId: surf.id,
-                  tty: surf.tty.replace(/^\/dev\//, ""),
-                });
-              }
-            }
-          }
-        }
-
-        const sessRes = await pollOutput([cmuxBin, "sessions", "list", "--json"]);
-        if (sessRes) {
-          const parsed = JSON.parse(sessRes) as {
-            sessions?: Array<{
-              session_id?: string;
-              agent?: string;
-              agent_display_name?: string;
-              agent_lifecycle?: string;
-              workspace_id?: string;
-              surface_id?: string;
-              cwd?: string;
-              stored_pid_exists?: boolean;
-              updated_at_unix?: number;
-            }>;
-          };
-
-          for (const s of parsed.sessions ?? []) {
-            if (!s.workspace_id || !s.session_id) continue;
-            const wsInfo = openWorkspaces.get(s.workspace_id);
-            if (!wsInfo) continue;
-
-            const updatedAt =
-              typeof s.updated_at_unix === "number" ? Math.round(s.updated_at_unix * 1000) : Date.now();
-            const key = `cmux:${s.workspace_id}:${s.surface_id || "default"}`;
-
-            const prevHist = historicalBySurface.get(key);
-            if (!prevHist || prevHist.updatedAt < updatedAt) {
-              historicalBySurface.set(key, {
-                sessionId: s.session_id,
-                agent: s.agent || "agent",
-                cwd: s.cwd,
-                updatedAt,
-              });
-            }
-
-            if (s.stored_pid_exists === false) continue;
-
-            const prev = bySurface.get(key);
-            if (prev && prev.updatedAt >= updatedAt) continue;
-
-            bySurface.set(key, {
-              sessionId: s.session_id,
-              provider: "cmux",
-              agent: s.agent || "agent",
-              displayName: s.agent_display_name || s.agent || "Agent",
-              lifecycle: s.agent_lifecycle,
-              workspaceId: s.workspace_id,
-              workspaceName: wsInfo.name,
-              surfaceId: s.surface_id,
-              cwd: s.cwd,
-              selected: wsInfo.selected,
-              updatedAt,
-            });
-          }
-        }
-      }
-    }
-
-    // Shared TTY process scan for cmux fallback + Ghostty live agent discovery
-    const ttyAgents = await detectLiveAgentsByTty();
-    const activeSynthesizedKeys = new Set<string>();
-    for (const surf of terminalSurfaces) {
-      const key = `cmux:${surf.workspaceId}:${surf.surfaceId}`;
-      if (bySurface.has(key)) continue;
-      const proc = ttyAgents.get(surf.tty);
-      if (!proc) continue;
-
-      activeSynthesizedKeys.add(key);
-      const hist = historicalBySurface.get(key);
-      const matchingHist = hist && hist.agent === proc.agent ? hist : undefined;
-      let firstSeen = synthesizedAgentFirstSeen.get(key);
-      if (!firstSeen) {
-        firstSeen = matchingHist?.updatedAt ?? Date.now();
-        synthesizedAgentFirstSeen.set(key, firstSeen);
-      }
-
-      bySurface.set(key, {
-        sessionId: matchingHist?.sessionId ?? `surface:${surf.surfaceId}`,
-        provider: "cmux",
-        agent: proc.agent,
-        displayName: proc.displayName,
-        lifecycle: "attached",
-        workspaceId: surf.workspaceId,
-        workspaceName: surf.workspaceName,
-        surfaceId: surf.surfaceId,
-        cwd: matchingHist?.cwd,
-        tty: surf.tty,
-        selected: surf.selected,
-        updatedAt: firstSeen,
-      });
-    }
-
-    if (ghosttyEnabled) {
-      const ghostty = pollGhosttyLiveAgents(ttyAgents, synthesizedAgentFirstSeen);
-      cachedGhosttyWorkspaceNames = ghostty.workspaceNames;
-      cachedGhosttyTerminalIds = ghostty.terminalIds;
-      for (const agent of ghostty.agents) {
-        const key = `ghostty:${agent.surfaceId || agent.sessionId}`;
-        activeSynthesizedKeys.add(key);
-        bySurface.set(key, agent);
-      }
-    } else {
-      cachedGhosttyWorkspaceNames = new Map();
-      cachedGhosttyTerminalIds = new Set();
-    }
-
-    for (const k of Array.from(synthesizedAgentFirstSeen.keys())) {
-      if (!activeSynthesizedKeys.has(k)) synthesizedAgentFirstSeen.delete(k);
-    }
-
-    const nextList = Array.from(bySurface.values()).sort(
-      (a, b) => (b.selected ? 1 : 0) - (a.selected ? 1 : 0) || b.updatedAt - a.updatedAt,
-    );
-    cachedCmuxWorkspaceNames = nextNameMap;
-    cachedCmuxTerminalSurfaceIds = new Set(terminalSurfaces.map((s) => s.surfaceId));
-    cachedLiveAgents = nextList;
-    return nextList;
+    const res = await pollAllLiveAgents(synthesizedAgentFirstSeen);
+    cachedWorkspaceNamesByProvider = res.workspaceNamesByProvider;
+    cachedKnownSurfaceIdsByProvider = res.knownSurfaceIdsByProvider;
+    cachedLiveAgents = res.agents;
+    return res.agents;
   } catch {
     return cachedLiveAgents;
   }
@@ -2609,10 +2386,7 @@ async function handleFetch(
           };
           const termTarget = resolveScreenTerminalTarget(screen.provenance);
           const canTerminalWake = Boolean(
-            termTarget &&
-              (termTarget.provider === "ghostty"
-                ? process.env.MAISTRO_DEV !== "1" && isGhosttyRunning()
-                : Boolean(getCmuxBin())),
+            termTarget && isTerminalProviderAvailable(termTarget.provider),
           );
           const qJob = store.enqueueDispatchJob({
             screenId,
@@ -2643,13 +2417,10 @@ async function handleFetch(
         }
 
         // Next preference: continue the conversation directly in the live original terminal agent
-        // (Ghostty or cmux, only if a live agent process is confirmed running on that surface/workspace).
+        // (cmux, Ghostty, or Rex — only if a live agent process is confirmed running on that surface/workspace).
         const terminalTarget = resolveScreenTerminalTarget(screen.provenance);
         const canAskTerminal = Boolean(
-          terminalTarget &&
-            (terminalTarget.provider === "ghostty"
-              ? process.env.MAISTRO_DEV !== "1" && isGhosttyRunning()
-              : Boolean(getCmuxBin())),
+          terminalTarget && isTerminalProviderAvailable(terminalTarget.provider),
         );
         if (body.mode !== "standalone" && terminalTarget && canAskTerminal) {
           const liveAgents = await pollCmuxLiveAgents();
@@ -2695,7 +2466,7 @@ async function handleFetch(
             });
             const wake = await wakeJobViaCmux(qJob);
 
-            if (wake.dispatched === "cmux" || wake.dispatched === "ghostty") {
+            if (isTerminalProvider(wake.dispatched)) {
               store.appendThreadMessage(screenId, itemId, userMsg);
               store.upsertThreadReply(screenId, itemId, replyId, "", true, author);
               broadcastState();
@@ -2988,7 +2759,7 @@ async function handleFetch(
 
         const markItemsState = (
           state: "running" | "queued",
-          dispatched: "waiter" | "cmux" | "ghostty" | "queued",
+          dispatched: "waiter" | TerminalProvider | "queued",
           summary?: string,
           targetIds: string[] = selectedItems,
         ) => {
@@ -2998,7 +2769,7 @@ async function handleFetch(
             string,
             {
               state: "running" | "queued";
-              dispatched: "waiter" | "cmux" | "ghostty" | "queued";
+              dispatched: "waiter" | TerminalProvider | "queued";
               updatedAt: number;
               summary?: string;
             }
@@ -3020,12 +2791,7 @@ async function handleFetch(
         const harness = screen.provenance?.harness || "";
         const canFallbackToTerminal =
           body.dispatchCmux !== false &&
-          Boolean(
-            terminalTarget &&
-              (terminalTarget.provider === "ghostty"
-                ? process.env.MAISTRO_DEV !== "1" && isGhosttyRunning()
-                : Boolean(getCmuxBin())),
-          );
+          Boolean(terminalTarget && isTerminalProviderAvailable(terminalTarget.provider));
         const execPrompt = formatExecutePrompt(screen, response);
 
         cancelPendingWaiterAck(screenId, false);
@@ -3140,7 +2906,7 @@ async function handleFetch(
           dispatchedVia: "queued",
         });
 
-        let terminalOutcome: { dispatched: "cmux" | "ghostty" | "queued"; target?: string; warning?: string };
+        let terminalOutcome: { dispatched: TerminalProvider | "queued"; target?: string; warning?: string };
         if (!canFallbackToTerminal) {
           markItemsState("queued", "queued", undefined, selectedItems);
           terminalOutcome = { dispatched: "queued" };
@@ -3332,10 +3098,7 @@ async function handleFetch(
           };
           const termTarget = resolveScreenTerminalTarget(screen.provenance);
           const canTerminalWake = Boolean(
-            termTarget &&
-              (termTarget.provider === "ghostty"
-                ? process.env.MAISTRO_DEV !== "1" && isGhosttyRunning()
-                : Boolean(getCmuxBin())),
+            termTarget && isTerminalProviderAvailable(termTarget.provider),
           );
           const artJob = store.enqueueDispatchJob({
             screenId,
@@ -3365,13 +3128,10 @@ async function handleFetch(
           return Response.json({ ok: true, dispatched: "waiter", jobId: artJob.id, kind, prompt });
         }
 
-        // 2. Live original terminal agent (Ghostty or cmux)
+        // 2. Live original terminal agent (cmux, Ghostty, or Rex)
         const terminalTarget = resolveScreenTerminalTarget(screen.provenance);
         const canArtifactTerminal = Boolean(
-          terminalTarget &&
-            (terminalTarget.provider === "ghostty"
-              ? process.env.MAISTRO_DEV !== "1" && isGhosttyRunning()
-              : Boolean(getCmuxBin())),
+          terminalTarget && isTerminalProviderAvailable(terminalTarget.provider),
         );
         if (terminalTarget && canArtifactTerminal) {
           const liveAgents = await pollCmuxLiveAgents();
@@ -3394,7 +3154,7 @@ async function handleFetch(
               targetSurfaceId: liveMatch.surfaceId || terminalTarget.surfaceId,
             });
             const wake = await wakeJobViaCmux(artJob);
-            if (wake.dispatched === "cmux" || wake.dispatched === "ghostty") {
+            if (isTerminalProvider(wake.dispatched)) {
               return Response.json({
                 ok: true,
                 jobId: artJob.id,

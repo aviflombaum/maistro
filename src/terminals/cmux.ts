@@ -4,6 +4,13 @@ import type { TtyAgentInfo } from "./tty.ts";
 
 export const CMUX_BIN = "/Applications/cmux.app/Contents/Resources/bin/cmux";
 
+export function getCmuxBin(): string | null {
+  const fromPath = Bun.which("cmux");
+  if (fromPath && existsSync(fromPath)) return fromPath;
+  if (existsSync(CMUX_BIN)) return CMUX_BIN;
+  return null;
+}
+
 export interface CmuxActionResult {
   ok: boolean;
   error?: string;
@@ -11,27 +18,40 @@ export interface CmuxActionResult {
 }
 
 export function isCmuxAvailable(): boolean {
-  return existsSync(CMUX_BIN);
+  return Boolean(getCmuxBin());
 }
 
-export function pollCmuxLiveAgents(
+async function spawnCmuxText(cmd: string[], timeout = 2000): Promise<string | null> {
+  try {
+    const proc = Bun.spawn(cmd, {
+      env: { ...process.env, CMUX_QUIET: "1" },
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "ignore",
+      timeout,
+      killSignal: "SIGKILL",
+    });
+    const [exit, output] = await Promise.all([proc.exited, new Response(proc.stdout).text()]);
+    return exit === 0 ? output : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function pollCmuxLiveAgents(
   ttyAgents: Map<string, TtyAgentInfo>,
   firstSeenMap: Map<string, number>,
-): { agents: LiveAgentSession[]; workspaceNames: Map<string, string> } {
+): Promise<{ agents: LiveAgentSession[]; workspaceNames: Map<string, string>; knownSurfaceIds: Set<string> }> {
   const workspaceNames = new Map<string, string>();
-  if (!isCmuxAvailable()) return { agents: [], workspaceNames };
+  const knownSurfaceIds = new Set<string>();
+  const cmuxBin = getCmuxBin();
+  if (!cmuxBin) return { agents: [], workspaceNames, knownSurfaceIds };
 
   try {
-    const cmuxEnv = { ...process.env, CMUX_QUIET: "1" };
-    const treeRes = Bun.spawnSync([CMUX_BIN, "tree", "--all", "--id-format", "both", "--json"], {
-      timeout: 2000,
-      stdout: "pipe",
-      stderr: "pipe",
-      env: cmuxEnv,
-    });
-    if (treeRes.exitCode !== 0) return { agents: [], workspaceNames };
+    const treeStdout = await spawnCmuxText([cmuxBin, "tree", "--all", "--id-format", "both", "--json"], 2000);
+    if (!treeStdout) return { agents: [], workspaceNames, knownSurfaceIds };
 
-    const tree = JSON.parse(treeRes.stdout.toString()) as {
+    const tree = JSON.parse(treeStdout) as {
       windows?: Array<{
         workspaces?: Array<{
           id?: string;
@@ -68,6 +88,7 @@ export function pollCmuxLiveAgents(
         for (const pane of ws.panes ?? []) {
           for (const surf of pane.surfaces ?? []) {
             if (!surf.id || surf.type !== "terminal" || !surf.tty) continue;
+            knownSurfaceIds.add(surf.id);
             terminalSurfaces.push({
               workspaceId: ws.id,
               workspaceName: name,
@@ -86,14 +107,9 @@ export function pollCmuxLiveAgents(
       { sessionId: string; agent: string; cwd?: string; updatedAt: number }
     >();
 
-    const sessRes = Bun.spawnSync([CMUX_BIN, "sessions", "list", "--json"], {
-      timeout: 2000,
-      stdout: "pipe",
-      stderr: "pipe",
-      env: cmuxEnv,
-    });
-    if (sessRes.exitCode === 0) {
-      const parsed = JSON.parse(sessRes.stdout.toString()) as {
+    const sessStdout = await spawnCmuxText([cmuxBin, "sessions", "list", "--json"], 2000);
+    if (sessStdout) {
+      const parsed = JSON.parse(sessStdout) as {
         sessions?: Array<{
           session_id?: string;
           agent?: string;
@@ -186,9 +202,9 @@ export function pollCmuxLiveAgents(
       }
     }
 
-    return { agents: Array.from(bySurface.values()), workspaceNames };
+    return { agents: Array.from(bySurface.values()), workspaceNames, knownSurfaceIds };
   } catch {
-    return { agents: [], workspaceNames };
+    return { agents: [], workspaceNames, knownSurfaceIds };
   }
 }
 
@@ -198,7 +214,8 @@ export function focusCmuxTarget(workspaceId?: string, panelId?: string): CmuxAct
   if (!wsId && !pId) {
     return { ok: false, error: "Missing workspaceId or panelId" };
   }
-  if (!isCmuxAvailable()) {
+  const cmuxBin = getCmuxBin();
+  if (!cmuxBin) {
     return { ok: false, error: "cmux CLI not found" };
   }
 
@@ -206,7 +223,7 @@ export function focusCmuxTarget(workspaceId?: string, panelId?: string): CmuxAct
   const fallbackCmd = wsId ? `cmux workspace select ${wsId}` : `cmux focus-panel --panel ${pId}`;
 
   if (wsId) {
-    const res = Bun.spawnSync([CMUX_BIN, "workspace", "select", wsId], {
+    const res = Bun.spawnSync([cmuxBin, "workspace", "select", wsId], {
       timeout: 3000,
       stdout: "pipe",
       stderr: "pipe",
@@ -222,7 +239,7 @@ export function focusCmuxTarget(workspaceId?: string, panelId?: string): CmuxAct
   }
 
   if (pId) {
-    const args = [CMUX_BIN, "focus-panel", "--panel", pId];
+    const args = [cmuxBin, "focus-panel", "--panel", pId];
     if (wsId) args.push("--workspace", wsId);
     const res = Bun.spawnSync(args, {
       timeout: 3000,
@@ -248,7 +265,8 @@ export function dispatchCmuxPrompt(opts: {
   harness?: string;
   prompt: string;
 }): CmuxActionResult {
-  if (!isCmuxAvailable()) {
+  const cmuxBin = getCmuxBin();
+  if (!cmuxBin) {
     return { ok: false, error: "cmux CLI not found" };
   }
   const target = opts.surfaceId?.trim() || opts.workspaceId?.trim();
@@ -260,7 +278,7 @@ export function dispatchCmuxPrompt(opts: {
   const supportsHookWake = harness === "claude" || harness === "codex";
 
   const res = supportsHookWake
-    ? Bun.spawnSync([CMUX_BIN, "agent", "message", target, "--from", "maistro", "--", opts.prompt], {
+    ? Bun.spawnSync([cmuxBin, "agent", "message", target, "--from", "maistro", "--", opts.prompt], {
         timeout: 5000,
         stdout: "pipe",
         stderr: "pipe",
@@ -268,7 +286,7 @@ export function dispatchCmuxPrompt(opts: {
       })
     : Bun.spawnSync(
         [
-          CMUX_BIN,
+          cmuxBin,
           "paste",
           ...(opts.workspaceId ? ["--workspace", opts.workspaceId] : []),
           ...(opts.surfaceId ? ["--surface", opts.surfaceId] : []),

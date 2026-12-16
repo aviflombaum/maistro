@@ -400,16 +400,17 @@ export function ScreenView({
   const starredItems = screen.starredItems ?? [];
   const starredSet = useMemo(() => new Set(starredItems), [starredItems]);
 
-  const terminalProvider: "ghostty" | "cmux" | null =
-    screen.provenance?.terminal === "ghostty" &&
+  const terminalProvider: "ghostty" | "rex" | "cmux" | null =
+    (screen.provenance?.terminal === "ghostty" || screen.provenance?.terminal === "rex") &&
     (screen.provenance?.terminalSurfaceId || screen.provenance?.terminalWorkspaceId)
-      ? "ghostty"
+      ? screen.provenance.terminal
       : screen.provenance?.cmuxWorkspaceId ||
           screen.provenance?.cmuxSurfaceId ||
           screen.provenance?.cmuxPanelId
         ? "cmux"
         : null;
-  const terminalLabel = terminalProvider === "ghostty" ? "Ghostty" : "cmux";
+  const terminalLabel =
+    terminalProvider === "ghostty" ? "Ghostty" : terminalProvider === "rex" ? "Rex" : "cmux";
   const terminalWorkspaceName =
     screen.provenance?.terminalWorkspaceName || screen.provenance?.cmuxWorkspaceName;
   const hasCmuxTarget = terminalProvider !== null;
@@ -776,9 +777,10 @@ export function ScreenView({
             ? `Delivered ${itemIds.length} item${itemIds.length === 1 ? "" : "s"} to waiter — auto-falling back to cmux if unacknowledged`
             : `Started ${itemIds.length} item${itemIds.length === 1 ? "" : "s"} on waiting agent`,
         );
-      } else if (res.dispatched === "cmux" || res.dispatched === "ghostty") {
+      } else if (res.dispatched === "cmux" || res.dispatched === "ghostty" || res.dispatched === "rex") {
         setSelectedItems(new Set());
-        const targetLabel = res.dispatched === "ghostty" ? "Ghostty" : "cmux";
+        const targetLabel =
+          res.dispatched === "ghostty" ? "Ghostty" : res.dispatched === "rex" ? "Rex" : "cmux";
         showToast(
           "success",
           `Started ${itemIds.length} item${itemIds.length === 1 ? "" : "s"} in ${targetLabel} agent`,
@@ -834,8 +836,9 @@ export function ScreenView({
       setResearchDrawerBlock(null);
       if (res.dispatched === "waiter") {
         showToast("success", "Research started on waiting agent");
-      } else if (res.dispatched === "cmux" || res.dispatched === "ghostty") {
-        const targetLabel = res.dispatched === "ghostty" ? "Ghostty" : "cmux";
+      } else if (res.dispatched === "cmux" || res.dispatched === "ghostty" || res.dispatched === "rex") {
+        const targetLabel =
+          res.dispatched === "ghostty" ? "Ghostty" : res.dispatched === "rex" ? "Rex" : "cmux";
         showToast("success", `Research dispatched to ${targetLabel} agent`);
       } else {
         const copied = res.prompt ? await copyToClipboard(res.prompt) : false;
@@ -882,8 +885,9 @@ export function ScreenView({
       setReviewDrawerBlock(null);
       if (res.dispatched === "waiter") {
         showToast("success", `Started ${payload.reviewer} review on waiting agent`);
-      } else if (res.dispatched === "cmux" || res.dispatched === "ghostty") {
-        const targetLabel = res.dispatched === "ghostty" ? "Ghostty" : "cmux";
+      } else if (res.dispatched === "cmux" || res.dispatched === "ghostty" || res.dispatched === "rex") {
+        const targetLabel =
+          res.dispatched === "ghostty" ? "Ghostty" : res.dispatched === "rex" ? "Rex" : "cmux";
         showToast("success", `Dispatched ${payload.reviewer} review to ${targetLabel} agent`);
       } else {
         const copied = res.prompt ? await copyToClipboard(res.prompt) : false;
@@ -980,10 +984,12 @@ export function ScreenView({
       }
       if (res.dispatched === "waiter") {
         showToast("success", `Requested ${label} from waiting agent`);
-      } else if (res.dispatched === "cmux" || res.dispatched === "ghostty") {
+      } else if (res.dispatched === "cmux" || res.dispatched === "ghostty" || res.dispatched === "rex") {
+        const targetLabel =
+          res.dispatched === "ghostty" ? "Ghostty" : res.dispatched === "rex" ? "Rex" : "cmux";
         showToast(
           "success",
-          `Requested ${label} from live ${res.author || (res.dispatched === "ghostty" ? "Ghostty" : "cmux")} agent`,
+          `Requested ${label} from live ${res.author || targetLabel} agent`,
         );
       } else if (res.dispatched === "local" && res.screenId && res.workspace) {
         showToast("success", "Generated local git diff board");
@@ -1674,7 +1680,11 @@ export function ScreenView({
                 <span className="inline-flex items-center gap-1.5 rounded-full border border-sky-500/30 bg-sky-500/12 px-2 py-0.5 font-sans text-[10.5px] font-medium text-sky-700 dark:text-sky-300">
                   <span className="size-1.5 rounded-full bg-sky-500 animate-pulse shadow-[0_0_6px_rgba(14,165,233,0.8)]" />
                   {liveWorkingAgent.displayName || liveWorkingAgent.agent} working in{" "}
-                  {liveWorkingAgent.provider === "ghostty" ? "Ghostty" : "cmux"}
+                  {liveWorkingAgent.provider === "ghostty"
+                    ? "Ghostty"
+                    : liveWorkingAgent.provider === "rex"
+                      ? "Rex"
+                      : "cmux"}
                 </span>
               )}
 
