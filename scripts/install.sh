@@ -35,26 +35,26 @@ if ! command -v git >/dev/null 2>&1; then
   fail "git is required. Install Xcode Command Line Tools with: xcode-select --install"
 fi
 
-# 3. Supported terminal check (Ghostty or cmux)
+# 3. Supported terminal check (Ghostty, Rex, or cmux)
 CMUX_BIN="/Applications/cmux.app/Contents/Resources/bin/cmux"
 GHOSTTY_BIN="/Applications/Ghostty.app/Contents/MacOS/ghostty"
-HAS_CMUX=0
-HAS_GHOSTTY=0
-if [[ -x "$CMUX_BIN" ]] || command -v cmux >/dev/null 2>&1; then
-  HAS_CMUX=1
-fi
+REX_SERVER_BIN="$HOME/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex"
+FOUND_TERMINALS=()
 if [[ -x "$GHOSTTY_BIN" ]] || command -v ghostty >/dev/null 2>&1; then
-  HAS_GHOSTTY=1
+  FOUND_TERMINALS+=("Ghostty")
 fi
-if [[ "$HAS_GHOSTTY" -eq 1 && "$HAS_CMUX" -eq 1 ]]; then
-  ok "Ghostty and cmux detected"
-elif [[ "$HAS_GHOSTTY" -eq 1 ]]; then
-  ok "Ghostty detected"
-elif [[ "$HAS_CMUX" -eq 1 ]]; then
-  ok "cmux detected"
+if [[ -x "$REX_SERVER_BIN" ]] || [[ -x "/Applications/Rex.app/Contents/MacOS/rex" ]] || command -v rex >/dev/null 2>&1; then
+  FOUND_TERMINALS+=("Rex")
+fi
+if [[ -x "$CMUX_BIN" ]] || command -v cmux >/dev/null 2>&1; then
+  FOUND_TERMINALS+=("cmux")
+fi
+if [[ "${#FOUND_TERMINALS[@]}" -gt 0 ]]; then
+  TERM_LIST=$(IFS=", "; echo "${FOUND_TERMINALS[*]}")
+  ok "Supported terminal(s) detected: ${TERM_LIST}"
 else
-  warn "Neither Ghostty nor cmux was found in /Applications."
-  warn "Install Ghostty (https://ghostty.org) or cmux (https://cmux.dev) for Live Agents & prompt dispatch."
+  warn "Neither Ghostty, Rex, nor cmux was found."
+  warn "Install Ghostty (https://ghostty.org), Rex (https://www.superlogical.com/rex), or cmux (https://cmux.dev) for Live Agents & prompt dispatch."
 fi
 
 # 4. bun check (install if missing)

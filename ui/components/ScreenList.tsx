@@ -982,7 +982,7 @@ export function ScreenList({
                   <div className="flex flex-wrap items-center gap-1">
                     {liveWorking && (
                       <span
-                        title={`${liveWorking.displayName || liveWorking.agent} actively working in ${liveWorking.provider === "ghostty" ? "Ghostty" : "cmux"}`}
+                        title={`${liveWorking.displayName || liveWorking.agent} actively working in ${liveWorking.provider === "ghostty" ? "Ghostty" : liveWorking.provider === "rex" ? "Rex" : "cmux"}`}
                         className="inline-flex items-center gap-1 rounded bg-sky-500/12 px-1.5 py-0.5 font-sans text-[10px] font-medium text-sky-700 dark:text-sky-300"
                       >
                         <span className="size-1.5 rounded-full bg-sky-500 animate-pulse" />

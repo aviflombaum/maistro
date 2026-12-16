@@ -34,6 +34,27 @@ function getGhosttyBin(): string | null {
   ]);
 }
 
+function getRexBin(): string | null {
+  return whichBin("rex", [
+    ...(process.env.REX_BIN_DIR ? [join(process.env.REX_BIN_DIR, "rex")] : []),
+    join(
+      homedir(),
+      "Library",
+      "Application Support",
+      "com.superlogical.rex",
+      "RexServer",
+      "Versions",
+      "Current",
+      "Rex Server.app",
+      "Contents",
+      "MacOS",
+      "rex",
+    ),
+    "/Applications/Rex.app/Contents/MacOS/rex",
+    "/opt/homebrew/bin/rex",
+  ]);
+}
+
 function getClaudeBin(): string | null {
   return whichBin("claude", [
     join(homedir(), ".local", "bin", "claude"),
@@ -139,17 +160,23 @@ export async function runDoctor(opts: { port: number; launchdPlist: string; stri
 
   checks.push(...checkPlatform());
 
-  // 3. Supported terminal (Ghostty or cmux)
+  // 3. Supported terminal (Ghostty, Rex, or cmux)
   const cmux = getCmuxBin();
   const ghostty = getGhosttyBin();
-  const terminals = [ghostty && `Ghostty (${ghostty})`, cmux && `cmux (${cmux})`].filter(Boolean);
+  const rex = getRexBin();
+  const terminals = [
+    ghostty && `Ghostty (${ghostty})`,
+    rex && `Rex (${rex})`,
+    cmux && `cmux (${cmux})`,
+  ].filter(Boolean);
   checks.push(
     terminals.length > 0
       ? { name: "terminal", status: "ok", detail: terminals.join(", ") }
       : {
           name: "terminal",
           status: "warn",
-          detail: "Neither Ghostty nor cmux found — install Ghostty (https://ghostty.org) or cmux (https://cmux.dev) for Live Agents & dispatch",
+          detail:
+            "Neither Ghostty, Rex, nor cmux found — install Ghostty (https://ghostty.org), Rex (https://www.superlogical.com/rex), or cmux (https://cmux.dev) for Live Agents & dispatch",
         },
   );
 
@@ -302,8 +329,10 @@ export async function runSetup(opts: {
   const currentCfg = loadConfig();
   const hasCmux = Boolean(getCmuxBin());
   const hasGhostty = Boolean(getGhosttyBin());
-  const hasTerminal = hasGhostty || hasCmux;
-  const terminalSummary = [hasGhostty && "Ghostty", hasCmux && "cmux"].filter(Boolean).join(" + ") || "none";
+  const hasRex = Boolean(getRexBin());
+  const hasTerminal = hasGhostty || hasRex || hasCmux;
+  const terminalSummary =
+    [hasGhostty && "Ghostty", hasRex && "Rex", hasCmux && "cmux"].filter(Boolean).join(" + ") || "none";
   const hasSwiftc = !packaged && process.env.MAISTRO_BROWSER !== "1" && Boolean(swiftCompiler());
   const hasClaude = Boolean(getClaudeBin());
   const hasCodex = Boolean(getCodexBin());
@@ -318,7 +347,7 @@ export async function runSetup(opts: {
     `  Preflight: macOS ✓  Bun v${Bun.version} ✓  Terminal ${hasTerminal ? `${terminalSummary} ✓` : "none (optional)"}  swiftc ${hasSwiftc ? "✓" : "–"}`,
   );
   if (!hasTerminal) {
-    console.log("  Note: Neither Ghostty nor cmux was found. Install Ghostty or cmux for Live Agents & dispatch.\n");
+    console.log("  Note: Neither Ghostty, Rex, nor cmux was found. Install Ghostty, Rex, or cmux for Live Agents & dispatch.\n");
   }
 
   let mode: "omakase" | "configure" = "omakase";

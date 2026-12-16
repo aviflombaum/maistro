@@ -169,9 +169,11 @@ export interface ExecuteScreenPayload {
   forceCmux?: boolean;
 }
 
+export type TerminalProviderId = "cmux" | "ghostty" | "rex";
+
 export interface ExecuteScreenResult {
   ok: boolean;
-  dispatched?: "waiter" | "cmux" | "ghostty" | "queued";
+  dispatched?: "waiter" | TerminalProviderId | "queued";
   awaitingAck?: boolean;
   delivered?: boolean;
   dispatchedCmux?: boolean;
@@ -240,7 +242,7 @@ export async function pruneStale(
 export async function focusTerminalTarget(
   workspaceId: string,
   surfaceId?: string,
-  provider: "cmux" | "ghostty" = "cmux",
+  provider: TerminalProviderId = "cmux",
 ): Promise<{ ok: boolean; error?: string }> {
   try {
     const res = await fetch("/api/terminal/focus", {
@@ -262,13 +264,13 @@ export const focusCmuxTarget = focusTerminalTarget;
 
 export async function focusScreenTerminal(
   screenId: string,
-): Promise<{ ok: boolean; provider?: "cmux" | "ghostty"; error?: string; command?: string }> {
+): Promise<{ ok: boolean; provider?: TerminalProviderId; error?: string; command?: string }> {
   try {
     const res = await fetch(`/api/screens/${encodeURIComponent(screenId)}/focus-terminal`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
     });
-    return (await res.json()) as { ok: boolean; provider?: "cmux" | "ghostty"; error?: string; command?: string };
+    return (await res.json()) as { ok: boolean; provider?: TerminalProviderId; error?: string; command?: string };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : "Network error" };
   }
@@ -438,7 +440,7 @@ export async function requestScreenArtifact(
   itemId?: string,
 ): Promise<{
   ok: boolean;
-  dispatched?: "waiter" | "cmux" | "ghostty" | "local" | "copied";
+  dispatched?: "waiter" | TerminalProviderId | "local" | "copied";
   kind?: "diff" | "diagram";
   author?: string;
   screenId?: string;
@@ -454,7 +456,7 @@ export async function requestScreenArtifact(
     });
     return (await res.json()) as {
       ok: boolean;
-      dispatched?: "waiter" | "cmux" | "ghostty" | "local" | "copied";
+      dispatched?: "waiter" | TerminalProviderId | "local" | "copied";
       kind?: "diff" | "diagram";
       author?: string;
       screenId?: string;
@@ -499,7 +501,7 @@ export async function askItemQuestion(
   },
 ): Promise<{
   ok: boolean;
-  mode?: "waiter" | "cmux" | "ghostty" | "standalone";
+  mode?: "waiter" | TerminalProviderId | "standalone";
   replyId?: string;
   author?: string;
   error?: string;

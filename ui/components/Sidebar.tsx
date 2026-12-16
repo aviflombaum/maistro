@@ -679,7 +679,8 @@ export function Sidebar({
               const href = `/agent/${encodeURIComponent(agent.sessionId)}`;
               const isActive = activeView === "agent" && activeAgentSessionId === agent.sessionId;
               const provider = agent.provider ?? "cmux";
-              const providerLabel = provider === "ghostty" ? "Ghostty" : "cmux";
+              const providerLabel =
+                provider === "ghostty" ? "Ghostty" : provider === "rex" ? "Rex" : "cmux";
               const dotClass =
                 agent.lifecycle === "waiting"
                   ? "bg-amber-500 shadow-[0_0_6px_rgba(245,158,11,0.7)]"

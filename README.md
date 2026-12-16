@@ -2,13 +2,13 @@
 
 # ✨ mAIstro
 
-**The native macOS orchestration inbox & SQLite decision ledger for coding agents — built for Ghostty and `cmux`.**
+**The native macOS orchestration inbox & SQLite decision ledger for coding agents — built for Ghostty, Rex, and `cmux`.**
 
 [![CI](https://img.shields.io/github/actions/workflow/status/aviflombaum/maistro/ci.yml?style=flat-square&label=CI)](https://github.com/aviflombaum/maistro/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-4ECDC4?style=flat-square)](LICENSE)
 [![macOS 13+](https://img.shields.io/badge/macOS-13%2B-C74B7A?style=flat-square)](#-prerequisites)
 [![Runtime: Bun](https://img.shields.io/badge/Runtime-Bun-E8A849?style=flat-square)](https://bun.sh)
-[![Built for Ghostty & cmux](https://img.shields.io/badge/Terminals-Ghostty%20%2B%20cmux-6366F1?style=flat-square)](https://ghostty.org)
+[![Built for Ghostty, Rex & cmux](https://img.shields.io/badge/Terminals-Ghostty%20%2B%20Rex%20%2B%20cmux-6366F1?style=flat-square)](https://ghostty.org)
 
 [Website](https://maistro.avi.nyc) · [Quick Install](#-60-second-omakase-install) · [Features](#-highlights) · [CLI Reference](#-cli-reference) · [Contributing](CONTRIBUTING.md)
 
@@ -16,7 +16,7 @@
 
 ---
 
-Stop reading walls of terminal Markdown or answering 5-part CLI prompts. Coding agents pipe compact JSON specs into `maistro ask` (waiting at **zero idle tokens** over a local WebSocket), you triage choices, checklists, and line-level diffs in a **native macOS app**, and approved work dispatches straight back into your live **Ghostty** or **`cmux`** session.
+Stop reading walls of terminal Markdown or answering 5-part CLI prompts. Coding agents pipe compact JSON specs into `maistro ask` (waiting at **zero idle tokens** over a local WebSocket), you triage choices, checklists, and line-level diffs in a **native macOS app**, and approved work dispatches straight back into your live **Ghostty**, **Rex**, or **`cmux`** session.
 
 ![mAIstro 3-pane orchestration inbox with choices and checklists](docs/assets/maistro-hero.png)
 
@@ -64,7 +64,7 @@ To change ports, edit `port` in the config below and rerun `maistro setup`. Setu
 - **🖥️ Native macOS App Shell (`mAIstro.app`):** Frameless AppKit + `WKWebView` wrapper compiled with `swiftc` (zero Chromium/Electron bloat), native dark/light theme sync, live Dock unread badge, `maistro://` deep links, and a macOS **Menu Bar status item** (`wand.and.stars` + live pending count).
 - **🧩 10 Interactive Block Primitives:** `choice`, `checklist`, `task`, `diff` (`@pierre/diffs` with click-to-comment on any line), `code`, `compare`, `flow` (Mermaid), `table`, `metrics`, and `card`.
 - **🔄 End-to-End Stage Pipeline:** `Inbox` → `Queued` → `In Progress` → `To Review` (with attached artifacts & first-class GitHub PR links) → `Done`, with automatic stage promotion in SQLite.
-- **⚡ Built for Ghostty & `cmux`:** Live Agents sidebar polling active Ghostty and `cmux` sessions side-by-side, 1-click jump to window/tab/pane, and direct atomic prompt dispatch (`maistro claim`) back to the originating agent.
+- **⚡ Built for Ghostty, Rex & `cmux`:** Unified `TerminalAdapter` layer polling active Ghostty, Rex, and `cmux` sessions side-by-side (including native OSC 7501 `program_status` in Rex), 1-click jump to window/tab/pane, and direct atomic prompt dispatch (`maistro claim`) back to the originating agent.
 - **🗄️ Local-First SQLite Decision Ledger:** Every choice, checklist, inline diff comment, and note is indexed in `~/.local/state/maistro/palette.db` (WAL mode). The ledger stays on your Mac. See below for what agents receive.
 
 ---
@@ -93,7 +93,7 @@ Coding Agent (Claude Code · Codex · Antigravity · any CLI)
   ▼
 Local Bun Daemon (127.0.0.1:4747 · LaunchAgent dev.maistro.daemon)
   ├──► SQLite Decision Ledger (~/.local/state/maistro/palette.db)
-  ├──► Ghostty & cmux Live Agents Poller & Prompt Dispatcher
+  ├──► Ghostty, Rex & cmux Live Agents Poller & Prompt Dispatcher
   └──► WebSocket Broadcast ──► mAIstro.app (Swift + WKWebView)
 ```
 
@@ -131,7 +131,7 @@ EOF
 | Command | Description |
 | --- | --- |
 | `maistro setup [--omakase] [--dry-run] [--no-open] [--no-starter-skills] [--prompt-routing \| --no-prompt-routing]` | Interactive Omakase / Configure setup wizard |
-| `maistro doctor [--json] [--strict]` | Health check for macOS, Ghostty / `cmux`, daemon, `mAIstro.app`, and skills |
+| `maistro doctor [--json] [--strict]` | Health check for macOS, Ghostty / Rex / `cmux`, daemon, `mAIstro.app`, and skills |
 | `maistro ask [file\|-]` | Push interactive decision screen & wait for submit over WebSocket |
 | `maistro show [file\|-]` | Push non-blocking visual board & exit immediately |
 | `maistro jobs [--screen <id>] [--json]` | Inspect durable dispatch jobs |
@@ -180,7 +180,7 @@ Minimal local config lives at `~/.config/maistro/config.json` (created automatic
 ## 📋 Prerequisites
 
 - **Apple silicon Mac running macOS 13+** (Ventura or newer; Xcode Command Line Tools for building `mAIstro.app`)
-- **[Ghostty](https://ghostty.org)** (1.3+ on macOS with AppleScript enabled, default) and/or **[`cmux`](https://cmux.dev)** (for Live Agents sidebar, pane focus, and prompt dispatch)
+- **[Ghostty](https://ghostty.org)** (1.3+ on macOS with AppleScript enabled, default), **[Rex](https://www.superlogical.com/rex)** (with Rex Server running), and/or **[`cmux`](https://cmux.dev)** (for Live Agents sidebar, pane focus, and prompt dispatch)
 - **[Bun](https://bun.sh)** (`>= 1.2`)
 
 ---

@@ -24,11 +24,7 @@ import {
 } from "../src/types.ts";
 import { CONFIG_PATH, getDefaultPort, getSocketPath, getStateDir } from "../src/config.ts";
 import { buildOpenUiArgs, findNativeAppPath } from "../src/open-ui.ts";
-import {
-  deriveGhosttyWorkspaceName,
-  detectAncestorTtys,
-  resolveGhosttyTerminalByTtys,
-} from "../src/terminals/index.ts";
+import { detectTerminalProvenance } from "../src/terminals/index.ts";
 import { validateSpec } from "../src/validate.ts";
 
 const VERSION = pkg.version;
@@ -443,60 +439,26 @@ function detectContext(
     launchArgs.effort ??
     harnessDefaults.effort;
 
-  const cmuxWorkspaceId = nonEmpty(process.env.CMUX_WORKSPACE_ID);
-  const cmuxTabId = nonEmpty(process.env.CMUX_TAB_ID);
-  const cmuxPanelId = nonEmpty(process.env.CMUX_PANEL_ID);
-  const cmuxSurfaceId = nonEmpty(process.env.CMUX_SURFACE_ID);
-
-  const isCmux = Boolean(cmuxWorkspaceId || cmuxSurfaceId || cmuxPanelId);
-  const isGhostty =
-    !isCmux &&
-    (process.env.TERM_PROGRAM?.toLowerCase() === "ghostty" || Boolean(nonEmpty(process.env.GHOSTTY_SURFACE_ID)));
-
-  let ghosttyTerm: ReturnType<typeof resolveGhosttyTerminalByTtys> = null;
-  if (isGhostty) {
-    const ttys = detectAncestorTtys();
-    ghosttyTerm = resolveGhosttyTerminalByTtys(ttys, cwd);
-  }
+  const terminalProv = detectTerminalProvenance(cwd);
 
   const sessionId =
     nonEmpty(flags?.session) ??
     nonEmpty(process.env.ANTIGRAVITY_CONVERSATION_ID) ??
     nonEmpty(process.env.CLAUDE_SESSION_ID) ??
     nonEmpty(process.env.CODEX_THREAD_ID) ??
-    cmuxSurfaceId ??
-    (ghosttyTerm ? `ghostty:${ghosttyTerm.terminalId}` : undefined);
+    terminalProv?.cmuxSurfaceId ??
+    (terminalProv?.terminal && terminalProv.terminalSurfaceId
+      ? `${terminalProv.terminal}:${terminalProv.terminalSurfaceId}`
+      : undefined);
 
-  const provenance: ScreenProvenance = { cwd };
+  const provenance: ScreenProvenance = {
+    cwd,
+    ...(terminalProv ?? {}),
+  };
   if (harness) provenance.harness = harness;
   if (model) provenance.model = model;
   if (effort) provenance.effort = effort;
   if (sessionId) provenance.sessionId = sessionId;
-
-  if (isCmux) {
-    provenance.terminal = "cmux";
-    if (cmuxWorkspaceId) {
-      provenance.cmuxWorkspaceId = cmuxWorkspaceId;
-      provenance.terminalWorkspaceId = cmuxWorkspaceId;
-    }
-    if (cmuxTabId) {
-      provenance.cmuxTabId = cmuxTabId;
-      provenance.terminalTabId = cmuxTabId;
-    }
-    if (cmuxPanelId) provenance.cmuxPanelId = cmuxPanelId;
-    if (cmuxSurfaceId) {
-      provenance.cmuxSurfaceId = cmuxSurfaceId;
-      provenance.terminalSurfaceId = cmuxSurfaceId;
-    }
-  } else if (isGhostty) {
-    provenance.terminal = "ghostty";
-    if (ghosttyTerm) {
-      provenance.terminalSurfaceId = ghosttyTerm.terminalId;
-      provenance.terminalTabId = ghosttyTerm.tabId;
-      provenance.terminalWorkspaceId = ghosttyTerm.tabId || ghosttyTerm.windowId;
-      provenance.terminalWorkspaceName = deriveGhosttyWorkspaceName(ghosttyTerm);
-    }
-  }
 
   const workspace = slugifyWorkspace(basename(repoPath));
   return { workspace, repoPath, branch, provenance };
