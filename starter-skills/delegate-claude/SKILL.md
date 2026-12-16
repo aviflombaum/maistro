@@ -1,52 +1,38 @@
 ---
 name: delegate-claude
 license: MIT
-description: Delegate UX, design, polish, or second-opinion reviews and focused subtasks to the local Claude Code CLI (`claude -p`). Use when asking Claude for a second opinion, UI/UX review, or design polish.
+description: Delegate design reviews, UX polish and focused implementation to Claude Code using the local claude CLI and subscription login. Use for explicit delegation or a second opinion.
 ---
 
-# Delegate to Claude Code (`claude -p`)
+# Delegate to Claude Code
 
-Delegate a UX/design review, polish pass, or second opinion to your locally installed `claude` CLI using your existing Claude subscription login.
+## Model selection
 
-## Guardrails
+Default to the latest Opus with the `opus` alias. Use Fable, Sonnet or Haiku only when explicitly requested. Resolve the requested family using the installed CLI and account. Honor an explicit model ID. Keep OAuth enabled and omit `--bare`. Use `--effort` only when supported. Inspect the final JSON and `modelUsage` for model IDs, distinguishing secondary calls from the main response.
 
-1. **Prefer local subscription login:** Prefix commands with `env -u ANTHROPIC_API_KEY` and do **not** pass `--bare` so `claude` uses your local OAuth/keychain session instead of billing an API key.
-2. **Prevent delegation loops:** Check `$AGENT_DELEGATION_CHAIN`. If `claude` is already present, handle the task yourself instead of recursing; otherwise append your harness name when calling `claude`.
-3. **Scope & safety:** State clearly whether `claude` is performing a read-only review or editing files in a specific directory/worktree. Never print or commit secrets, and instruct it to stop and return questions if anything is ambiguous or destructive.
+These defaults apply to named delegation. Internal lightweight worker guidance is independent. Report requested and observed models separately. If the CLI falls back, flag the mismatch before relying on the result. If metadata is missing, report the actual model as unverified. Never silently substitute an unavailable family.
 
-## Commands
+## Scope and routing
 
-### Read-Only Second Opinion / UX & Design Review
+Set `caller` to the actual originating harness slug (`claude`, `codex` or `agy`). Set `prompt` to a self-contained task naming the working directory, allowed edits, tests and boundaries. For concurrent edits use an isolated worktree. Use the local subscription login. Never disclose credentials. Require the delegate to stop and return questions on ambiguity or risk. No external writes, deployments or destructive actions without explicit approval.
 
-```sh
-env -u ANTHROPIC_API_KEY AGENT_DELEGATION_CHAIN="${AGENT_DELEGATION_CHAIN:+$AGENT_DELEGATION_CHAIN,}maistro" \
-  claude -p "<self-contained prompt with files and review focus>" \
-  --permission-mode plan \
-  --output-format json
-```
-
-### Edit / Implementation Subtask
+Run the block in a subshell with `action` set to `review`, `edit` or `resume`. For a follow-up, set `session` to the original ID. Skip delegation if the caller or any earlier participant is the target. Use a fresh shell and set `model` according to the policy above. Preserve the model selection when resuming.
 
 ```sh
-env -u ANTHROPIC_API_KEY AGENT_DELEGATION_CHAIN="${AGENT_DELEGATION_CHAIN:+$AGENT_DELEGATION_CHAIN,}maistro" \
-  claude -p "<self-contained prompt with explicit scope and verification steps>" \
-  --dangerously-skip-permissions \
-  --output-format json
+case "${caller:?set the originating harness}" in claude|codex|agy) ;; *) exit 1 ;; esac
+case ",${AGENT_DELEGATION_CHAIN:-},$caller," in *,claude,*) exit 1 ;; esac
+
+case "${action:-review}" in
+review)
+  env -u ANTHROPIC_API_KEY AGENT_DELEGATION_CHAIN="${AGENT_DELEGATION_CHAIN:+$AGENT_DELEGATION_CHAIN,}$caller" claude -p --model "${model:-opus}" --permission-mode plan --output-format json "${prompt:?provide task}" ;;
+
+edit)
+  env -u ANTHROPIC_API_KEY AGENT_DELEGATION_CHAIN="${AGENT_DELEGATION_CHAIN:+$AGENT_DELEGATION_CHAIN,}$caller" claude -p --model "${model:-opus}" --permission-mode acceptEdits --output-format json "${prompt:?provide task}" ;;
+
+resume)
+  env -u ANTHROPIC_API_KEY AGENT_DELEGATION_CHAIN="${AGENT_DELEGATION_CHAIN:+$AGENT_DELEGATION_CHAIN,}$caller" claude -p --resume "${session:?provide session ID}" --model "${model:-opus}" --output-format json "${prompt:?provide task}" ;;
+*) exit 1 ;;
+esac
 ```
 
-### Resume a Session
-
-Parse `session_id` from the JSON output and continue:
-
-```sh
-env -u ANTHROPIC_API_KEY AGENT_DELEGATION_CHAIN="${AGENT_DELEGATION_CHAIN:+$AGENT_DELEGATION_CHAIN,}maistro" \
-  claude -p "<follow-up or user answer>" \
-  --resume "<session_id>" \
-  --output-format json
-```
-
-## Useful Flags
-
-- `--model <alias>` — e.g. `opus`, `sonnet`, `haiku`.
-- `--effort <low|medium|high|max>` — control reasoning depth.
-- `--add-dir <path>` — grant read/write access to an additional directory.
+If the delegate asks a question, relay it and resume with the answer. Review changed files and test results before reporting completion. Include the session ID for follow-up.

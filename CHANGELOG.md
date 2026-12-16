@@ -4,6 +4,12 @@ All notable changes to **mAIstro** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- Share optional Claude, Codex and Antigravity delegates across harnesses. Setup refreshes managed copies while preserving personal edits. Claude delegation defaults to Opus and all three skills ask agents to report the actual model.
+
 ## [1.2.1] - 2026-12-16
 
 ### Direct Mac downloads

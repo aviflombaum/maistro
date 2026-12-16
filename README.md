@@ -46,8 +46,10 @@ maistro setup
 ```
 
 `maistro setup` offers two modes:
-- **🍣 Omakase (Recommended):** Installs the persistent `dev.maistro.daemon` LaunchAgent (`127.0.0.1:4747`), builds & installs `~/Applications/mAIstro.app`, links the `maistro` agent skill across detected harnesses (`~/.agents/skills`, Claude Code, Codex), optionally drops in starter `delegate-claude` / `delegate-codex` skills, and opens a live Welcome screen.
+- **🍣 Omakase (Recommended):** Installs the persistent `dev.maistro.daemon` LaunchAgent (`127.0.0.1:4747`), builds & installs `~/Applications/mAIstro.app`, links the `maistro` agent skill across detected harnesses (`~/.agents/skills`, Claude Code, Codex), installs optional starter delegates for detected Claude, Codex and Antigravity CLIs, and opens a live Welcome screen.
 - **⚙️ Configure:** Pick each component individually and customize your display name or extra skill directories.
+
+Starter and maintainer skills share one copy per skill under `~/.agents/skills` with links from detected harnesses. Setup refreshes unchanged managed copies and preserves personal edits. The packaged app skips starters on first launch. Run `maistro setup --omakase --no-open` to opt in. Claude delegation defaults to Opus. Codex and Antigravity use the current account’s flagship model unless you request another.
 
 Preview the default installation with `maistro setup --omakase --dry-run`. Without a terminal, setup uses Omakase. Pass `--no-open` to skip Welcome and `--no-starter-skills` to omit optional delegates. Set `MAISTRO_BROWSER=1` to skip the native build. Partial setup reports recovery steps and exits with a nonzero status.
 
