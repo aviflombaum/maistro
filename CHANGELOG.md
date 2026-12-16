@@ -18,6 +18,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- The daemon now flushes each persistent ledger commit before reporting success, reducing the risk of losing recent screens, answers and dispatches during a sudden power loss. `maistro status --json` reports the active SQLite version and durability settings.
 - The detail pane follows the active inbox selection. [#6](https://github.com/aviflombaum/maistro/pull/6)
 - Dispatch waits for acknowledgement and protects existing terminal drafts during fallback. [#4](https://github.com/aviflombaum/maistro/pull/4)
 - Screen links created through the Unix socket use the configured HTTP port. Rebuilding a running source app relaunches it. [#7](https://github.com/aviflombaum/maistro/pull/7) [3898b3a](https://github.com/aviflombaum/maistro/commit/3898b3a)

@@ -40,6 +40,12 @@ tart run maistro-candidate
 
 Test the package before installing any development tools. Check the version, CLI path, persistent inbox after restart and a real claim with cmux. Test a source install and migration in another clone. Never copy a real ledger, personal logins or signing keys to the guest. A local ad hoc build can test packaging. Only a browser download of the signed and notarized candidate tests the actual Gatekeeper experience.
 
+### Verify ledger recovery before release
+
+Run `bash scripts/test-durability.sh dist/mAIstro-1.2.0-arm64.dmg maistro-clean` with the candidate filename and a stopped, disposable-account template that supports automatic login, Remote Login and passwordless shutdown. Set `TART_USER` if the account differs from `admin`. Use a local SSH key or provide the test account password through `SSHPASS` with sshpass installed.
+
+The script clones the template and installs the DMG inside that clone. It records acknowledged screen and job IDs on the host and abruptly stops only the clone, first after setup and again after 100 sequential writes. Each reboot must recover the screen, answer, decision index and queued dispatch with a clean integrity check. Hold the release on any missing acknowledgment. Review median and p95 request times for regressions. The printed evidence directory and stopped clone remain available for inspection. This exercises VM interruption, not physical drive power loss.
+
 ## Notes and version checks
 
 Keep the current version in package.json. During preparation use a numbered changelog section marked Unreleased. Finalize its date before tagging. CI checks version metadata, and the protected job rejects a tag that does not match a dated top entry. Use the artifact’s release-notes.md for the GitHub release. Sparkle embeds the same entry as HTML. The workflow run number is the independent increasing build number.

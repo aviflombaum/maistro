@@ -664,12 +664,30 @@ export class PaletteStore {
 
     if (this.persisted) {
       this.db.run("PRAGMA journal_mode = WAL;");
-      this.db.run("PRAGMA synchronous = NORMAL;");
+      // Acknowledged ledger writes must survive loss of the OS cache, including on macOS.
+      this.db.run("PRAGMA synchronous = FULL;");
+      if (process.platform === "darwin") this.db.run("PRAGMA fullfsync = ON;");
       this.db.run("PRAGMA busy_timeout = 5000;");
     }
 
     this.initSchema();
     this.maybeMigrateLegacyState();
+  }
+
+  sqliteDiagnostics() {
+    // These settings are connection-specific. Read them on the writer itself.
+    return this.db.query<{
+      version: string;
+      sourceId: string;
+      journalMode: string;
+      synchronous: number;
+      fullfsync: number;
+    }, []>(`
+      SELECT sqlite_version() AS version, sqlite_source_id() AS sourceId,
+             (SELECT journal_mode FROM pragma_journal_mode) AS journalMode,
+             (SELECT synchronous FROM pragma_synchronous) AS synchronous,
+             (SELECT fullfsync FROM pragma_fullfsync) AS fullfsync
+    `).get();
   }
 
   private initSchema(): void {
