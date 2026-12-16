@@ -35,8 +35,8 @@ import {
   getScreenHarness,
   getScreenModel,
   getScreenTitle,
+  isActiveListStatus,
   isModifiedClick,
-  isParkedStatus,
   isStaleStatus,
   STATUS_META,
 } from "../lib/helpers.ts";
@@ -191,7 +191,7 @@ export function ScreenList({
       .filter((s) => {
         if (!isArchivedView && !isStaleView && !isFinishedView) {
           if (filterTab === "pending" && s.status !== "pending") return false;
-          if (filterTab === "active" && (isStaleStatus(s.status) || isParkedStatus(s.status) || s.status === "done")) {
+          if (filterTab === "active" && !isActiveListStatus(s.status)) {
             return false;
           }
         }

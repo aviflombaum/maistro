@@ -83,6 +83,47 @@ export function isParkedStatus(status: ScreenStatus): boolean {
   return status === "waiting" || status === "filed";
 }
 
+export function isActiveListStatus(status: ScreenStatus): boolean {
+  return !isStaleStatus(status) && !isParkedStatus(status) && status !== "done";
+}
+
+export function pickDefaultActiveScreen(
+  listScreens: ScreenRecord[],
+  opts: {
+    routeKind: string;
+    activeTag?: string | null;
+  },
+): ScreenRecord | null {
+  if (opts.routeKind === "decisions" || opts.routeKind === "deferred") return null;
+
+  const isActiveDefaultView =
+    opts.routeKind !== "archived" &&
+    opts.routeKind !== "stale" &&
+    opts.routeKind !== "finished" &&
+    opts.routeKind !== "waiting" &&
+    opts.routeKind !== "filed";
+
+  let candidates = opts.activeTag
+    ? listScreens.filter((s) => (s.tags ?? []).includes(opts.activeTag!))
+    : listScreens;
+
+  if (isActiveDefaultView) {
+    candidates = candidates.filter((s) => isActiveListStatus(s.status));
+  }
+
+  const preferPendingFirst = opts.routeKind !== "archived" && opts.routeKind !== "stale";
+  const sorted = [...candidates].sort((a, b) => {
+    if (preferPendingFirst) {
+      const ap = a.status === "pending" ? 1 : 0;
+      const bp = b.status === "pending" ? 1 : 0;
+      if (ap !== bp) return bp - ap;
+    }
+    return (b.updatedAt || b.createdAt) - (a.updatedAt || a.createdAt);
+  });
+
+  return sorted[0] ?? null;
+}
+
 const PRIORITY_RANK: Record<ItemPriority, number> = { p0: 0, p1: 1, p2: 2, p3: 3 };
 
 export function getEffectiveScreenPriority(screen: ScreenRecord): {
