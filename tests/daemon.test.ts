@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { Subprocess } from "bun";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -1515,6 +1515,128 @@ describe("maistro SQLite persistence and decision ledger", () => {
       try {
         rmSync(tmpFile, { force: true });
       } catch {}
+    }
+  });
+
+  test("POST /api/screens/:id/execute dispatches codex via cmux paste --submit and claude via cmux agent message", async () => {
+    const tmpDir = mkdtempSync(join(tmpdir(), "maistro-cmux-dispatch-"));
+    const logPath = join(tmpDir, "cmux-calls.jsonl");
+    const fakeCmuxPath = join(tmpDir, "cmux");
+    const fakeCmuxScript = `#!/usr/bin/env bun
+import { appendFileSync, readFileSync } from "node:fs";
+const args = process.argv.slice(2);
+if (args[0] === "tree" || args[0] === "sessions") {
+  console.log("{}");
+  process.exit(0);
+}
+const stdin = args.includes("-") ? readFileSync(0, "utf8") : "";
+appendFileSync(${JSON.stringify(logPath)}, JSON.stringify({ args, stdin }) + "\\n");
+process.exit(0);
+`;
+    writeFileSync(fakeCmuxPath, fakeCmuxScript, "utf8");
+    chmodSync(fakeCmuxPath, 0o755);
+
+    const testPort = await getFreePort();
+    const proc = await spawnTestDaemon(testPort, {
+      MAISTRO_STATE_DIR: tmpDir,
+      PATH: `${tmpDir}:${process.env.PATH ?? ""}`,
+    });
+
+    try {
+      const url = `http://127.0.0.1:${testPort}`;
+
+      const codexCreate = await fetch(`${url}/api/screens`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          workspace: "dispatch-test",
+          mode: "show",
+          provenance: {
+            harness: "codex",
+            cmuxWorkspaceId: "WS-CODEX",
+            cmuxSurfaceId: "SURF-CODEX",
+          },
+          spec: {
+            title: "Codex dispatch test",
+            blocks: [{ kind: "task", id: "t1", title: "Fix auth" }],
+          },
+        }),
+      });
+      const codexScreen = (await codexCreate.json()) as { id: string };
+
+      const codexExec = await fetch(`${url}/api/screens/${codexScreen.id}/execute`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "execute_selected", selectedItems: ["t1"] }),
+      });
+      expect(codexExec.status).toBe(200);
+      const codexExecBody = (await codexExec.json()) as { ok: boolean; dispatched: string };
+      expect(codexExecBody.ok).toBe(true);
+      expect(codexExecBody.dispatched).toBe("cmux");
+
+      const claudeCreate = await fetch(`${url}/api/screens`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          workspace: "dispatch-test",
+          mode: "show",
+          provenance: {
+            harness: "claude",
+            cmuxWorkspaceId: "WS-CLAUDE",
+            cmuxSurfaceId: "SURF-CLAUDE",
+          },
+          spec: {
+            title: "Claude dispatch test",
+            blocks: [{ kind: "task", id: "t2", title: "Review UI" }],
+          },
+        }),
+      });
+      const claudeScreen = (await claudeCreate.json()) as { id: string };
+
+      const claudeExec = await fetch(`${url}/api/screens/${claudeScreen.id}/execute`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "execute_selected", selectedItems: ["t2"] }),
+      });
+      expect(claudeExec.status).toBe(200);
+      const claudeExecBody = (await claudeExec.json()) as { ok: boolean; dispatched: string };
+      expect(claudeExecBody.ok).toBe(true);
+      expect(claudeExecBody.dispatched).toBe("cmux");
+
+      const calls = readFileSync(logPath, "utf8")
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line) as { args: string[]; stdin: string });
+
+      expect(calls.length).toBe(2);
+      expect(calls[0]!.args).toEqual([
+        "paste",
+        "--workspace",
+        "WS-CODEX",
+        "--surface",
+        "SURF-CODEX",
+        "--submit",
+        "-",
+      ]);
+      expect(calls[0]!.stdin).toContain("Codex dispatch test");
+      expect(calls[0]!.stdin).toContain(`maistro done ${codexScreen.id} t1`);
+
+      expect(calls[1]!.args.slice(0, 6)).toEqual([
+        "agent",
+        "message",
+        "SURF-CLAUDE",
+        "--from",
+        "maistro",
+        "--",
+      ]);
+      expect(calls[1]!.args[6]).toContain("Claude dispatch test");
+      expect(calls[1]!.args[6]).toContain(`maistro done ${claudeScreen.id} t2`);
+    } finally {
+      try {
+        await fetch(`http://127.0.0.1:${testPort}/api/shutdown`, { method: "POST" });
+      } catch {}
+      proc.kill();
+      rmSync(tmpDir, { recursive: true, force: true });
     }
   });
 });
