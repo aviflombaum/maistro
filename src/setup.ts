@@ -1,3 +1,4 @@
+import { installSharedSkill, SkillConflict } from "./shared-skills.ts";
 import { packaged } from "./runtime.ts";
 import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -290,6 +291,11 @@ export async function runSetup(opts: {
   const hasSwiftc = !packaged && process.env.MAISTRO_BROWSER !== "1" && Boolean(swiftCompiler());
   const hasClaude = Boolean(getClaudeBin());
   const hasCodex = Boolean(getCodexBin());
+  const starters = [
+    hasClaude && "delegate-claude",
+    hasCodex && "delegate-codex",
+    whichBin("agy", [join(homedir(), ".local/bin/agy")]) && "delegate-agy",
+  ].filter((name): name is string => Boolean(name));
 
   console.log("\n  mAIstro setup\n");
   console.log(`  Preflight: macOS ✓  Bun v${Bun.version} ✓  cmux ${hasCmux ? "✓" : "✗ (required)"}  swiftc ${hasSwiftc ? "✓" : "–"}`);
@@ -302,7 +308,7 @@ export async function runSetup(opts: {
   let doDaemon = true;
   let doNativeApp = hasSwiftc;
   let doCoreSkill = true;
-  let doStarterSkills = !opts.noStarters && (hasClaude || hasCodex);
+  let doStarterSkills = !opts.noStarters && starters.length > 0;
   const promptTargets = getGlobalPromptTargets();
   let doPromptRouting = Boolean(opts.promptRouting) && !opts.noPromptRouting && promptTargets.length > 0;
   let extraSkillDirs = [...currentCfg.extraSkillDirs];
@@ -347,7 +353,7 @@ export async function runSetup(opts: {
         doCoreSkill = await askYesNo("Install `maistro` agent skill (~/.agents/skills/maistro)?", true);
         if (doStarterSkills) {
           doStarterSkills = await askYesNo(
-            `Install starter delegate skills (${[hasClaude && "delegate-claude", hasCodex && "delegate-codex"].filter(Boolean).join(", ")})?`,
+            `Install starter delegate skills (${starters.join(", ")})?`,
             true
           );
         }
@@ -447,22 +453,15 @@ export async function runSetup(opts: {
     }
   }
 
-  // 6. Optional starter companion skills (copy into ~/.agents/skills, symlink into detected harness skill dirs)
+  // 6. Install optional delegates once and link each receiving harness.
   if (doStarterSkills) {
-    const starterRoot = join(opts.repoRoot, "starter-skills");
-    const starters: Array<{ name: string; enabled: boolean }> = [
-      { name: "delegate-claude", enabled: hasClaude },
-      { name: "delegate-codex", enabled: hasCodex },
-    ];
-    for (const s of starters) {
-      if (!s.enabled) continue;
-      const src = join(starterRoot, s.name);
-      const canonicalDst = join(homedir(), ".agents", "skills", s.name);
-      addSkill(src, canonicalDst, "copy");
-      for (const dir of [".claude", ".codex", ".gemini"]) {
-        if (existsSync(join(homedir(), dir))) {
-          addSkill(canonicalDst, join(homedir(), dir, "skills", s.name), "symlink");
-        }
+    for (const name of starters) {
+      try {
+        const target = installSharedSkill(homedir(), join(opts.repoRoot, "starter-skills", name));
+        console.log(`  • Shared skill at ${target}`);
+      } catch (error) {
+        if (error instanceof SkillConflict) console.warn(error.message);
+        else issues.push(String(error));
       }
     }
   }

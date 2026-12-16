@@ -1,56 +1,38 @@
 ---
 name: delegate-codex
 license: MIT
-description: Delegate architecture, invariants, edge-case reviews, or focused subtasks to the local OpenAI Codex CLI (`codex exec`). Use when asking Codex for an architectural review, invariant check, or second opinion.
+description: Delegate architecture reviews, invariants and focused implementation to Codex using the local codex CLI and subscription login. Use for explicit delegation or a second opinion.
 ---
 
-# Delegate to Codex (`codex exec`)
+# Delegate to Codex
 
-Delegate an architecture review, invariant/edge-case check, or focused implementation subtask to your locally installed `codex` CLI using your existing ChatGPT/Codex subscription login.
+## Model selection
 
-## Guardrails
+Select the latest available general-purpose flagship for Codex delegation from the account’s model picker. Confirm availability for the current login. Honor explicit model IDs and lighter variants. Pass that ID explicitly with `--model`. Use `-C` to select a worktree. Capture the thread ID from JSONL and verify the model from session metadata when available.
 
-1. **Prefer local subscription login:** Prefix commands with `env -u OPENAI_API_KEY` so `codex` uses your local ChatGPT/Codex auth instead of billing an API key.
-2. **Prevent delegation loops:** Check `$AGENT_DELEGATION_CHAIN`. If `codex` is already present, handle the task yourself instead of recursing; otherwise append your harness name when calling `codex`.
-3. **Scope & safety:** Use `-s read-only` for reviews and `--worktree` (or `-C <dir>`) when parallel edit isolation is needed. Never print or commit secrets, and instruct it to stop and return questions if anything is ambiguous or destructive.
+These defaults apply to named delegation. Internal lightweight worker guidance is independent. Report requested and observed models separately. If the CLI falls back, flag the mismatch before relying on the result. If metadata is missing, report the actual model as unverified. Never silently substitute an unavailable family.
 
-## Commands
+## Scope and routing
 
-### Read-Only Architecture & Invariant Review
+Set `caller` to the actual originating harness slug (`claude`, `codex` or `agy`). Set `prompt` to a self-contained task naming the working directory, allowed edits, tests and boundaries. For concurrent edits use an isolated worktree. Use the local subscription login. Never disclose credentials. Require the delegate to stop and return questions on ambiguity or risk. No external writes, deployments or destructive actions without explicit approval.
 
-```sh
-env -u OPENAI_API_KEY AGENT_DELEGATION_CHAIN="${AGENT_DELEGATION_CHAIN:+$AGENT_DELEGATION_CHAIN,}maistro" \
-  codex exec \
-  -s read-only \
-  --json \
-  "<self-contained prompt with files, invariants, and edge cases to check>"
-```
-
-*(For a quick working-tree diff review, `env -u OPENAI_API_KEY codex exec review` also works.)*
-
-### Edit / Implementation Subtask
+Run the block in a subshell with `action` set to `review`, `edit` or `resume`. For a follow-up, set `session` to the original ID. Skip delegation if the caller or any earlier participant is the target. Use a fresh shell and set `model` according to the policy above. Preserve the model selection when resuming.
 
 ```sh
-env -u OPENAI_API_KEY AGENT_DELEGATION_CHAIN="${AGENT_DELEGATION_CHAIN:+$AGENT_DELEGATION_CHAIN,}maistro" \
-  codex exec \
-  --dangerously-bypass-approvals-and-sandbox \
-  --json \
-  "<self-contained prompt with explicit scope and verification steps>"
+case "${caller:?set the originating harness}" in claude|codex|agy) ;; *) exit 1 ;; esac
+case ",${AGENT_DELEGATION_CHAIN:-},$caller," in *,codex,*) exit 1 ;; esac
+
+case "${action:-review}" in
+review)
+  env -u OPENAI_API_KEY AGENT_DELEGATION_CHAIN="${AGENT_DELEGATION_CHAIN:+$AGENT_DELEGATION_CHAIN,}$caller" codex exec --model "${model:?select an available model}" -s read-only --json "${prompt:?provide task}" ;;
+
+edit)
+  env -u OPENAI_API_KEY AGENT_DELEGATION_CHAIN="${AGENT_DELEGATION_CHAIN:+$AGENT_DELEGATION_CHAIN,}$caller" codex exec --model "${model:?select an available model}" -s workspace-write --json "${prompt:?provide task}" ;;
+
+resume)
+  env -u OPENAI_API_KEY AGENT_DELEGATION_CHAIN="${AGENT_DELEGATION_CHAIN:+$AGENT_DELEGATION_CHAIN,}$caller" codex exec resume "${session:?provide session ID}" --model "${model:?select an available model}" --json "${prompt:?provide task}" ;;
+*) exit 1 ;;
+esac
 ```
 
-### Resume a Session
-
-Parse the thread/session ID from the JSONL output and continue:
-
-```sh
-env -u OPENAI_API_KEY AGENT_DELEGATION_CHAIN="${AGENT_DELEGATION_CHAIN:+$AGENT_DELEGATION_CHAIN,}maistro" \
-  codex exec resume "<session_id>" \
-  "<follow-up or user answer>"
-```
-
-## Useful Flags
-
-- `-m, --model <MODEL>` — select a specific model.
-- `-C, --cd <DIR>` — set working directory.
-- `--worktree` — run in an isolated git worktree for concurrent edits.
-- `-o, --output-last-message <FILE>` — write the final response to a file.
+If the delegate asks a question, relay it and resume with the answer. Review changed files and test results before reporting completion. Include the session ID for follow-up.
