@@ -20,7 +20,7 @@ import { Sidebar, type SidebarRouteKey } from "./components/Sidebar.tsx";
 import { SweepDoneModal } from "./components/SweepDoneModal.tsx";
 import { Button } from "./components/ui/button.tsx";
 import { TooltipProvider } from "./components/ui/tooltip.tsx";
-import { getScreenTitle, isModifiedClick, isParkedStatus, isStaleStatus } from "./lib/helpers.ts";
+import { getScreenTitle, isModifiedClick, isParkedStatus, isStaleStatus, pickDefaultActiveScreen } from "./lib/helpers.ts";
 import { cn } from "./lib/utils.ts";
 import { useInboxHistory } from "./lib/useInboxHistory.ts";
 import {
@@ -515,17 +515,11 @@ function App() {
     if (route.screenId) {
       return screens.find((s) => s.id === route.screenId) ?? null;
     }
-    // Auto-select top pending or most recent screen in current view
-    const sorted = [...listScreens].sort((a, b) => {
-      if (route.kind === "inbox" || route.kind === "workspace") {
-        const ap = a.status === "pending" ? 1 : 0;
-        const bp = b.status === "pending" ? 1 : 0;
-        if (ap !== bp) return bp - ap;
-      }
-      return b.updatedAt - a.updatedAt;
+    return pickDefaultActiveScreen(listScreens, {
+      routeKind: route.kind,
+      activeTag,
     });
-    return sorted[0] ?? null;
-  }, [route, screens, listScreens]);
+  }, [route, screens, listScreens, activeTag]);
 
   // Actions
   const handleSelectScreen = useCallback(
