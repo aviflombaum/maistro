@@ -82,7 +82,6 @@ import {
 import { renderMarkdown } from "../lib/markdown.ts";
 import { cn } from "../lib/utils.ts";
 import {
-  askItemQuestion,
   clearDraft,
   deferItem,
   executeScreen,
@@ -93,6 +92,8 @@ import {
   saveDraft,
   uploadAttachment,
 } from "../lib/ws.ts";
+import { AttachmentStrip } from "./AttachmentStrip.tsx";
+import { ItemThread, useItemQuestion } from "./ItemThread.tsx";
 import { ArtifactPreviewDrawer } from "./ArtifactPreviewDrawer.tsx";
 import { CodeBlockView } from "./CodeBlock.tsx";
 import { CreateSkillDrawer } from "./CreateSkillDrawer.tsx";
@@ -238,7 +239,6 @@ export function ScreenView({
   const [submitting, setSubmitting] = useState(false);
   const [executingItemId, setExecutingItemId] = useState<string | null>(null);
   const [deferringItemId, setDeferringItemId] = useState<string | null>(null);
-  const [askingItemId, setAskingItemId] = useState<string | null>(null);
   const [skillDrawerBlock, setSkillDrawerBlock] = useState<PaletteBlock | null>(null);
   const [researchDrawerBlock, setResearchDrawerBlock] = useState<PaletteBlock | null>(null);
   const [reviewDrawerBlock, setReviewDrawerBlock] = useState<PaletteBlock | null>(null);
@@ -608,14 +608,18 @@ export function ScreenView({
     });
   };
 
-  const handleCommentChange = (key: string, value: string) => {
-    markEdited();
+  const setCommentDraft = (key: string, value: string) => {
     setComments((prev) => {
       const next = { ...prev };
       if (!value) delete next[key];
       else next[key] = value;
       return next;
     });
+  };
+
+  const handleCommentChange = (key: string, value: string) => {
+    markEdited();
+    setCommentDraft(key, value);
     const existingTimer = commentTimersRef.current[key];
     if (existingTimer !== undefined) {
       window.clearTimeout(existingTimer);
@@ -840,75 +844,26 @@ export function ScreenView({
     }
   };
 
-  const handleAskItemQuestion = async (blockId: string) => {
-    const q = (comments[blockId] ?? "").trim();
-    const pendingAttachments = attachmentsByKey[blockId] ?? [];
-    if ((!q && pendingAttachments.length === 0) || askingItemId) return;
-    setAskingItemId(blockId);
-
-    // Optimistically clear the draft & attachments and cancel any pending auto-save timer
-    // so the composer snaps clean immediately as the thread bubble appears.
-    const existingTimer = commentTimersRef.current[blockId];
-    if (existingTimer !== undefined) {
-      window.clearTimeout(existingTimer);
-      delete commentTimersRef.current[blockId];
-    }
-    setComments((prev) => {
-      if (!(blockId in prev)) return prev;
-      const next = { ...prev };
-      delete next[blockId];
-      return next;
-    });
-    persistCommentNow(blockId, "");
-    if (pendingAttachments.length > 0) {
-      setAttachmentsByKey((prev) => {
-        const next = { ...prev };
-        delete next[blockId];
-        return next;
-      });
-      onUpdateScreen(screen.id, { itemAttachments: { [blockId]: null } });
-    }
-
-    try {
-      const res = await askItemQuestion(screen.id, {
-        itemId: blockId,
-        question: q,
-        ...(pendingAttachments.length > 0 ? { attachments: pendingAttachments } : {}),
-      });
-      if (!res.ok) {
-        if (q) {
-          handleCommentChange(blockId, q);
-          persistCommentNow(blockId, q);
-        }
-        if (pendingAttachments.length > 0) {
-          setAttachmentsByKey((prev) => ({ ...prev, [blockId]: pendingAttachments }));
-          onUpdateScreen(screen.id, { itemAttachments: { [blockId]: pendingAttachments } });
-        }
-        showToast("error", res.error || "Failed to ask question");
-        return;
+  const { askingItemId, ask } = useItemQuestion(screen.id, showToast, (blockId, text, attachments) => {
+    // A delayed failure must not restore a previous screen's draft into the current one.
+    if (hydratedScreenId.current === screen.id) {
+      setCommentDraft(blockId, text);
+      persistCommentNow(blockId, text);
+      if (attachments) {
+        setAttachmentsByKey((prev) => {
+          const next = { ...prev };
+          if (attachments.length) next[blockId] = attachments;
+          else delete next[blockId];
+          return next;
+        });
       }
-      showToast(
-        "success",
-        res.mode === "waiter"
-          ? "Sent question to waiting agent — reply will stream in"
-          : res.mode === "cmux"
-            ? `Sent question to live ${res.author || "cmux"} agent — reply will appear in thread`
-            : "Original agent offline — streaming answer from standalone read-only agent…",
-      );
-    } catch (err) {
-      if (q) {
-        handleCommentChange(blockId, q);
-        persistCommentNow(blockId, q);
-      }
-      if (pendingAttachments.length > 0) {
-        setAttachmentsByKey((prev) => ({ ...prev, [blockId]: pendingAttachments }));
-        onUpdateScreen(screen.id, { itemAttachments: { [blockId]: pendingAttachments } });
-      }
-      showToast("error", err instanceof Error ? err.message : "Failed to ask question");
-    } finally {
-      setAskingItemId(null);
+    } else {
+      onUpdateScreen(screen.id, { itemComments: { [blockId]: text || null } });
     }
-  };
+    if (attachments) {
+      onUpdateScreen(screen.id, { itemAttachments: { [blockId]: attachments.length ? attachments : null } });
+    }
+  });
 
   const handleDeferItem = async (block: PaletteBlock) => {
     if (deferringItemId) return;
@@ -2651,140 +2606,22 @@ export function ScreenView({
                         </div>
                       )}
 
-                      {/* Inline Q&A Thread + unified reply composer */}
-                      {(() => {
-                        const threadMessages = screen.itemThreads?.[block.id] ?? [];
-                        const hasThread = threadMessages.length > 0;
-                        const renderComposer = (inThread: boolean) => (
-                          <div className={inThread ? "pt-1 space-y-1.5" : "space-y-1.5"}>
-                            <Textarea
-                              autoGrow
-                              maxAutoGrowHeight={240}
-                              rows={1}
-                              ref={(el) => {
-                                commentRefs.current[block.id] = el;
-                              }}
-                              className="min-h-[44px] bg-background/80 text-xs"
-                              placeholder={
-                                inThread
-                                  ? `Follow up on "${block.title || block.id}"…`
-                                  : `Ask a question or leave a comment on "${block.title || block.id}"…`
-                              }
-                              value={blockComment}
-                              onChange={(e) => handleCommentChange(block.id, e.target.value)}
-                              onPaste={(e) => void handlePasteImage(block.id, e)}
-                              onBlur={(e) => persistCommentNow(block.id, e.currentTarget.value)}
-                              onKeyDown={(e) => {
-                                if (
-                                  (e.shiftKey || e.metaKey || e.ctrlKey) &&
-                                  e.key === "Enter" &&
-                                  (blockComment.trim() || blockAttachments.length > 0)
-                                ) {
-                                  e.preventDefault();
-                                  void handleAskItemQuestion(block.id);
-                                }
-                              }}
-                            />
-                            <AttachmentStrip
-                              attachments={blockAttachments}
-                              uploading={uploadingAttachmentKey === block.id}
-                              onRemove={(attId) => handleRemoveAttachment(block.id, attId)}
-                            />
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="text-[10.5px] text-muted-foreground">
-                                {inThread
-                                  ? "⇧↵ or ⌘↵ to reply · paste images · Enter for newline"
-                                  : "Auto-saved · paste images · ⇧↵ or ⌘↵ to ask"}
-                              </span>
-                              <Button
-                                type="button"
-                                size="xs"
-                                variant="secondary"
-                                disabled={
-                                  (!blockComment.trim() && blockAttachments.length === 0) ||
-                                  askingItemId === block.id
-                                }
-                                onMouseDown={(e) => e.preventDefault()}
-                                onClick={() => void handleAskItemQuestion(block.id)}
-                                className="h-6 gap-1 px-2 text-[11px]"
-                              >
-                                <Send className="size-3" />
-                                <span>
-                                  {askingItemId === block.id
-                                    ? "Sending…"
-                                    : inThread
-                                      ? "Reply"
-                                      : "Ask Question"}
-                                </span>
-                                <kbd className="rounded bg-background/70 px-1 font-mono text-[9.5px] text-muted-foreground">
-                                  ⇧↵
-                                </kbd>
-                              </Button>
-                            </div>
-                          </div>
-                        );
-
-                        return (
-                          <>
-                            {hasThread && (
-                              <div
-                                className="mt-3 space-y-2 border-l-2 border-l-sky-500/40 pl-3"
-                                onClick={(e) => e.stopPropagation()}
-                              >
-                                {threadMessages.map((msg) => (
-                                  <div
-                                    key={msg.id}
-                                    className={cn(
-                                      "rounded-md border px-3 py-2 text-xs",
-                                      msg.role === "user"
-                                        ? "border-border/70 bg-muted/35"
-                                        : "border-sky-500/25 bg-sky-500/[0.05]",
-                                    )}
-                                  >
-                                    <div className="mb-1 flex items-center justify-between gap-2 text-[10.5px] text-muted-foreground">
-                                      <span className="font-semibold text-foreground/85">
-                                        {msg.role === "user" ? userName : msg.author || "Agent"}
-                                      </span>
-                                      <span className="flex items-center gap-1.5">
-                                        {msg.streaming && (
-                                          <span className="inline-flex items-center gap-1 text-sky-600 dark:text-sky-400">
-                                            <span className="size-1.5 rounded-full bg-sky-500 animate-pulse" />
-                                            Streaming…
-                                          </span>
-                                        )}
-                                        <span>{formatRelativeTime(msg.createdAt)}</span>
-                                      </span>
-                                    </div>
-                                    {msg.text ? (
-                                      <div
-                                        className="palette-prose text-xs"
-                                        dangerouslySetInnerHTML={{ __html: renderMarkdown(msg.text) }}
-                                      />
-                                    ) : (
-                                      <p className="text-xs italic text-muted-foreground">
-                                        Thinking &amp; reading repo context…
-                                      </p>
-                                    )}
-                                    {msg.attachments && msg.attachments.length > 0 && (
-                                      <AttachmentStrip attachments={msg.attachments} />
-                                    )}
-                                  </div>
-                                ))}
-                                {commentOpen && renderComposer(true)}
-                              </div>
-                            )}
-
-                            {!hasThread && commentOpen && (
-                              <div
-                                className="mt-2.5 border-l-2 border-l-amber-500/60 bg-amber-500/[0.04] pl-3 py-1.5"
-                                onClick={(e) => e.stopPropagation()}
-                              >
-                                {renderComposer(false)}
-                              </div>
-                            )}
-                          </>
-                        );
-                      })()}
+                      <ItemThread
+                        block={block}
+                        threadMessages={screen.itemThreads?.[block.id] ?? []}
+                        userName={userName}
+                        commentOpen={commentOpen}
+                        blockComment={blockComment}
+                        blockAttachments={blockAttachments}
+                        uploading={uploadingAttachmentKey === block.id}
+                        sending={askingItemId === block.id}
+                        inputRef={(el) => { commentRefs.current[block.id] = el; }}
+                        onChange={(text) => handleCommentChange(block.id, text)}
+                        onBlur={(text) => persistCommentNow(block.id, text)}
+                        onPaste={(e) => void handlePasteImage(block.id, e)}
+                        onRemove={(attId) => handleRemoveAttachment(block.id, attId)}
+                        onSend={() => void ask(block.id, blockComment, blockAttachments)}
+                      />
                     </div>
                   </section>
                 );
@@ -3392,58 +3229,6 @@ function renderBlockBody(args: RenderBlockBodyArgs) {
     case "compare":
       return <CompareBlockBody block={block} />;
   }
-}
-
-function AttachmentStrip({
-  attachments,
-  uploading = false,
-  onRemove,
-}: {
-  attachments: AttachmentRef[];
-  uploading?: boolean;
-  onRemove?: (id: string) => void;
-}) {
-  if (attachments.length === 0 && !uploading) return null;
-  return (
-    <div className="mt-1.5 flex flex-wrap items-center gap-2">
-      {attachments.map((att) => (
-        <div
-          key={att.id}
-          className="group/att relative overflow-hidden rounded-md border border-border/80 bg-muted/40"
-        >
-          <a
-            href={att.url}
-            target="_blank"
-            rel="noreferrer"
-            title={`Open ${att.filename} (${att.path})`}
-            className="block"
-          >
-            <img
-              src={att.url}
-              alt={att.filename}
-              className="h-14 max-w-[120px] object-cover transition-opacity group-hover/att:opacity-90"
-            />
-          </a>
-          {onRemove && (
-            <button
-              type="button"
-              onClick={() => onRemove(att.id)}
-              aria-label={`Remove ${att.filename}`}
-              className="absolute right-0.5 top-0.5 flex size-4 items-center justify-center rounded-full bg-background/90 text-foreground shadow-sm opacity-0 transition-opacity hover:bg-destructive hover:text-destructive-foreground group-hover/att:opacity-100 cursor-pointer"
-            >
-              <X className="size-2.5" />
-            </button>
-          )}
-        </div>
-      ))}
-      {uploading && (
-        <span className="inline-flex items-center gap-1 rounded-md border border-border/70 bg-muted/40 px-2 py-1 text-[10.5px] text-muted-foreground">
-          <ImagePlus className="size-3 animate-pulse" />
-          Uploading image…
-        </span>
-      )}
-    </div>
-  );
 }
 
 function CardBlockBody({

@@ -6,6 +6,7 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PaletteStore } from "../src/store.ts";
+import type { ReplyUpdate } from "../src/replies.ts";
 import type { DecisionEntry, ScreenRecord, StateBroadcast, WorkspaceSummary } from "../src/types.ts";
 
 const DAEMON_PATH = join(import.meta.dir, "..", "src", "daemon.ts");
@@ -115,6 +116,8 @@ async function spawnTestDaemon(port: number, extraEnv: Record<string, string> = 
     env: {
       ...process.env,
       MAISTRO_PORT: String(port),
+      MAISTRO_DISABLE_POLL: "1",
+      MAISTRO_DB_FILE: extraEnv.MAISTRO_STATE_FILE || extraEnv.MAISTRO_STATE_DIR ? undefined : "none",
       ...extraEnv,
     },
   });
@@ -1164,7 +1167,12 @@ test("standalone Q&A requires matching consent before writing or sending", async
   const base = `http://127.0.0.1:${port}/api/screens`;
   const config = join(home, ".config", "maistro");
   mkdirSync(config, { recursive: true });
-  writeFileSync(join(home, "claude"), "#!/bin/sh\necho mock-answer\n", { mode: 0o700 });
+  writeFileSync(join(home, "claude"), `#!/bin/sh
+/usr/bin/head -c 1048576 /dev/zero >&2
+printf mock-
+/bin/sleep 0.4
+echo answer
+`, { mode: 0o700 });
   const proc = await spawnTestDaemon(port, { HOME: home, PATH: home });
   try {
     const created = await fetch(base, {
@@ -1188,7 +1196,17 @@ test("standalone Q&A requires matching consent before writing or sending", async
     expect((await ask("standalone", "claude")).status).toBe(409);
     expect(await thread()).toHaveLength(0);
     writeFileSync(join(config, "config.json"), '{}');
+    const url = `ws://127.0.0.1:${port}/ws?role=browser`;
+    const client = await connectWs(url);
     expect((await ask("standalone", "claude")).status).toBe(200);
+    const update = await client.nextMessage<ReplyUpdate>(m => m.type === "reply");
+    expect(update).toMatchObject({ screenId: id, itemId: "item", message: { text: "mock-", streaming: true } });
+    expect(update).not.toHaveProperty("screens");
+    await client.close();
+    const reconnect = await connectWs(url);
+    const state = await reconnect.nextMessage<StateBroadcast>(m => m.type === "state");
+    expect(state.screens[0]?.itemThreads?.item?.at(-1)?.text).toBe("mock-");
+    await reconnect.close();
     for (let i = 0; i < 40 && !(await thread()).some(m => m.text === "mock-answer"); i++) {
       await Bun.sleep(25);
     }
@@ -1699,4 +1717,41 @@ process.exit(0);
       rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+});
+
+test("slow cmux requests share one poll without blocking status, and failed Trash retains files", async () => {
+  const home = mkdtempSync(join(tmpdir(), "maistro-poll-"));
+  const folder = join(home, ".maistro", "deferred");
+  mkdirSync(folder, { recursive: true });
+  const filePath = join(folder, "item.md");
+  writeFileSync(filePath, "keep");
+  writeFileSync(join(home, "trash"), "#!/bin/sh\nexit 1\n", { mode: 0o700 });
+  writeFileSync(join(home, "cmux"), `#!/bin/sh
+echo "$1" >> "$HOME/calls"
+if [ "$1" = tree ]; then
+  while [ ! -f "$HOME/ready" ]; do /bin/sleep 0.02; done
+fi
+echo '{}'
+`, { mode: 0o700 });
+  const port = await getFreePort();
+  const base = `http://127.0.0.1:${port}`;
+  const proc = await spawnTestDaemon(port, { HOME: home, PATH: home });
+  try {
+    const requests = Promise.all([fetch(base + "/api/live-agents"), fetch(base + "/api/live-agents")]);
+    for (let i = 0; i < 50 && !await Bun.file(join(home, "calls")).exists(); i++) await Bun.sleep(10);
+    expect((await fetch(base + "/api/status", { signal: AbortSignal.timeout(800) })).ok).toBe(true);
+    writeFileSync(join(home, "ready"), "");
+    expect((await requests).every(res => res.ok)).toBe(true);
+    expect(readFileSync(join(home, "calls"), "utf8").trim().split("\n")).toEqual(["tree", "sessions"]);
+    const remove = (path: string) => fetch(base + "/api/deferred/delete", {
+      method: "POST", body: JSON.stringify({ filePath: path }),
+    });
+    expect((await remove(filePath)).status).toBe(500);
+    expect(readFileSync(filePath, "utf8")).toBe("keep");
+    expect((await remove(join(folder, "gone.md"))).ok).toBe(true);
+  } finally {
+    proc.kill();
+    await proc.exited;
+    Bun.spawnSync(["/usr/bin/trash", home]);
+  }
 });

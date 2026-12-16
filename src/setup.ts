@@ -36,45 +36,41 @@ function getCodexBin(): string | null {
   return whichBin("codex", ["/opt/homebrew/bin/codex", "/usr/local/bin/codex"]);
 }
 
-function linkOrCopySkill(sourceDir: string, targetDir: string, mode: "symlink" | "copy"): boolean {
-  if (!existsSync(sourceDir)) return false;
-  mkdirSync(join(targetDir, ".."), { recursive: true });
-  if (existsSync(targetDir)) {
-    try {
-      const stat = lstatSync(targetDir);
-      if (stat.isSymbolicLink()) {
-        unlinkSync(targetDir);
-      } else {
-        // Don't overwrite an existing user-authored skill directory
-        return false;
-      }
-    } catch {
-      return false;
-    }
+export function installSkill(source: string, target: string, mode: "symlink" | "copy") {
+  if (!existsSync(join(source, "SKILL.md"))) throw new Error("Missing skill at " + source);
+  mkdirSync(join(target, ".."), { recursive: true });
+  const current = lstatSync(target, { throwIfNoEntry: false });
+  if (current) {
+    if (!current.isSymbolicLink() || existsSync(target)) return "Kept existing";
+    unlinkSync(target); // Only replace dangling links.
   }
-  if (mode === "symlink") {
-    symlinkSync(sourceDir, targetDir);
-  } else {
-    cpSync(sourceDir, targetDir, { recursive: true });
-  }
-  return true;
+  if (mode === "symlink") symlinkSync(source, target);
+  else cpSync(source, target, { recursive: true });
+  return mode === "symlink" ? "Linked" : "Copied";
 }
 
-export async function runDoctor(opts: { port: number; launchdPlist: string; json?: boolean }): Promise<boolean> {
+function checkPlatform(): DoctorCheck[] {
+  const version = process.platform === "darwin"
+    ? Bun.spawnSync(["/usr/bin/sw_vers", "-productVersion"]).stdout.toString().trim()
+    : process.platform;
+  return [
+    { name: "macOS", status: parseInt(version, 10) >= 13 ? "ok" : "fail", detail: version + " (requires macOS 13+)" },
+    { name: "Bun", status: Bun.semver.satisfies(Bun.version, ">=1.2.0") ? "ok" : "fail", detail: Bun.version + " (requires 1.2+)" },
+  ];
+}
+
+function swiftCompiler() {
+  const path = whichBin("swiftc");
+  if (!path) return null;
+  const probe = Bun.spawnSync([path, "-version"], { stdin: "ignore", timeout: 5000 });
+  return probe.exitCode === 0 ? path : null;
+}
+
+export async function runDoctor(opts: { port: number; launchdPlist: string; strict?: boolean; json?: boolean }): Promise<boolean> {
   const checks: DoctorCheck[] = [];
   const baseHttp = `http://127.0.0.1:${opts.port}`;
 
-  // 1. macOS
-  if (process.platform === "darwin") {
-    const swVers = Bun.spawnSync(["sw_vers", "-productVersion"], { stdout: "pipe", stderr: "pipe" });
-    const ver = swVers.stdout.toString("utf8").trim() || "darwin";
-    checks.push({ name: "macOS", status: "ok", detail: `macOS ${ver}` });
-  } else {
-    checks.push({ name: "macOS", status: "fail", detail: `Unsupported platform (${process.platform}); macOS 13+ required` });
-  }
-
-  // 2. Bun
-  checks.push({ name: "Bun", status: "ok", detail: `v${Bun.version}` });
+  checks.push(...checkPlatform());
 
   // 3. cmux (prerequisite)
   const cmux = getCmuxBin();
@@ -85,36 +81,43 @@ export async function runDoctor(opts: { port: number; launchdPlist: string; json
   );
 
   // 4. swiftc (for mAIstro.app)
-  const swiftc = whichBin("swiftc");
+  const swiftc = process.env.MAISTRO_BROWSER === "1" ? "Browser mode (skipped)" : swiftCompiler();
   checks.push(
     swiftc
       ? { name: "swiftc", status: "ok", detail: swiftc }
       : { name: "swiftc", status: "warn", detail: "Not found — install Xcode CLT (`xcode-select --install`) to build mAIstro.app" }
   );
 
-  // 5. Daemon
+  const unhealthy = opts.strict ? "fail" : "warn";
+  let daemonPid: number | undefined;
   try {
     const res = await fetch(`${baseHttp}/api/status`, { signal: AbortSignal.timeout(1500) });
-    if (res.ok) {
-      const data = (await res.json()) as { version?: string; pid?: number; screenCount?: number };
-      checks.push({
-        name: "Daemon",
-        status: "ok",
-        detail: `Running v${data.version ?? "?"} on ${baseHttp} (pid ${data.pid ?? "?"}, ${data.screenCount ?? 0} screens)`,
-      });
-    } else {
-      checks.push({ name: "Daemon", status: "warn", detail: `HTTP ${res.status} at ${baseHttp}` });
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    const data = await res.json() as { ok?: boolean; port?: number; persisted?: boolean; version?: string; pid?: number };
+    if (!data.ok || data.port !== opts.port || !data.pid || !data.version || typeof data.persisted !== "boolean") {
+      throw new Error("Unexpected daemon response");
     }
-  } catch {
-    checks.push({ name: "Daemon", status: "warn", detail: `Not running at ${baseHttp} (run \`maistro setup\` or \`maistro install\`)` });
+    daemonPid = data.pid;
+    checks.push({
+      name: "Daemon",
+      status: data.persisted ? "ok" : unhealthy,
+      detail: `v${data.version} on ${baseHttp} (pid ${daemonPid}, ${data.persisted ? "persistent" : "memory only"})`,
+    });
+  } catch (error) {
+    checks.push({ name: "Daemon", status: unhealthy, detail: `${baseHttp} unavailable (${error}). Run maistro install` });
   }
 
-  // 6. LaunchAgent
-  checks.push(
-    existsSync(opts.launchdPlist)
-      ? { name: "LaunchAgent", status: "ok", detail: opts.launchdPlist }
-      : { name: "LaunchAgent", status: "warn", detail: "Not installed (run `maistro install`)" }
-  );
+  const installed = existsSync(opts.launchdPlist);
+  const job = installed && process.platform === "darwin"
+    ? Bun.spawnSync(["/bin/launchctl", "print", `gui/${process.getuid?.()}/dev.maistro.daemon`])
+    : null;
+  const pid = job?.stdout.toString().match(/^\s*pid = (\d+)/m)?.[1];
+  const managed = !!daemonPid && Number(pid) === daemonPid;
+  checks.push({
+    name: "LaunchAgent",
+    status: managed ? "ok" : installed ? unhealthy : "warn",
+    detail: managed ? opts.launchdPlist : installed ? "Installed but not serving this port. Check launchctl or run maistro install" : "Not installed (ad hoc mode)",
+  });
 
   // 7. Native macOS App
   const nativeApp = findNativeAppPath();
@@ -177,16 +180,18 @@ export async function runSetup(opts: {
   repoRoot: string;
   port: number;
   omakaseFlag: boolean;
+  dryRun?: boolean;
+  noOpen?: boolean;
+  noStarters?: boolean;
   installDaemon: () => Promise<void>;
   ensureDaemon: () => Promise<void>;
 }): Promise<void> {
-  if (process.platform !== "darwin") {
-    throw new Error("mAIstro currently requires macOS 13+.");
-  }
+  const unsupported = checkPlatform().filter(c => c.status === "fail");
+  if (unsupported.length) throw new Error(unsupported.map(c => c.detail).join(", "));
 
   const currentCfg = loadConfig();
   const hasCmux = Boolean(getCmuxBin());
-  const hasSwiftc = Boolean(whichBin("swiftc"));
+  const hasSwiftc = process.env.MAISTRO_BROWSER !== "1" && Boolean(swiftCompiler());
   const hasClaude = Boolean(getClaudeBin());
   const hasCodex = Boolean(getCodexBin());
 
@@ -196,14 +201,14 @@ export async function runSetup(opts: {
     console.log("  Note: cmux was not found. Install cmux (https://cmux.dev) for Live Agents & dispatch.\n");
   }
 
-  let mode: "omakase" | "configure" = opts.omakaseFlag ? "omakase" : "omakase";
+  let mode: "omakase" | "configure" = "omakase";
   let userName = currentCfg.userName;
   let doDaemon = true;
   let doNativeApp = hasSwiftc;
   let doCoreSkill = true;
-  let doStarterSkills = hasClaude || hasCodex;
+  let doStarterSkills = !opts.noStarters && (hasClaude || hasCodex);
   let extraSkillDirs = [...currentCfg.extraSkillDirs];
-  let doWelcomeScreen = true;
+  let doWelcomeScreen = !opts.noOpen;
 
   if (!opts.omakaseFlag && process.stdin.isTTY) {
     const rl = createInterface({ input: process.stdin, output: process.stdout });
@@ -233,7 +238,7 @@ export async function runSetup(opts: {
           doNativeApp = await askYesNo("Build & install native ~/Applications/mAIstro.app?", true);
         }
         doCoreSkill = await askYesNo("Install `maistro` agent skill (~/.agents/skills/maistro)?", true);
-        if (hasClaude || hasCodex) {
+        if (doStarterSkills) {
           doStarterSkills = await askYesNo(
             `Install starter delegate skills (${[hasClaude && "delegate-claude", hasCodex && "delegate-codex"].filter(Boolean).join(", ")})?`,
             true
@@ -246,7 +251,7 @@ export async function runSetup(opts: {
         extraSkillDirs = extraRaw
           ? extraRaw.split(",").map((s) => s.trim()).filter(Boolean)
           : [];
-        doWelcomeScreen = await askYesNo("Open mAIstro with a live Welcome screen?", true);
+        if (!opts.noOpen) doWelcomeScreen = await askYesNo("Open mAIstro with a live Welcome screen?", true);
       }
     } finally {
       rl.close();
@@ -255,12 +260,22 @@ export async function runSetup(opts: {
 
   console.log(`\n  Running ${mode === "omakase" ? "Omakase" : "Custom"} setup...\n`);
 
-  // 1. Save minimal config
-  saveConfig({
-    userName,
-    extraSkillDirs,
-    ...(currentCfg.port ? { port: currentCfg.port } : {}),
-  });
+  const plan = [
+    `config ${CONFIG_PATH}`,
+    `${doDaemon ? "LaunchAgent" : "session daemon"} on port ${opts.port}`,
+    doNativeApp ? "native app" : "browser",
+    doCoreSkill && "core skill",
+    doStarterSkills && "starter skills",
+    doWelcomeScreen && "Welcome screen",
+  ].filter(Boolean);
+  console.log("  " + plan.join(" · "));
+  if (opts.dryRun) {
+    console.log("  Preview only. No changes made.");
+    return;
+  }
+  const issues: string[] = [];
+  if (!hasSwiftc && process.env.MAISTRO_BROWSER !== "1") issues.push("Swift unavailable. Install Xcode Command Line Tools and rerun maistro setup.");
+  saveConfig({ userName, extraSkillDirs, port: opts.port });
   console.log(`  ✓ Saved config -> ${CONFIG_PATH}`);
 
   // 2. Ensure UI bundle exists
@@ -268,14 +283,15 @@ export async function runSetup(opts: {
   if (!existsSync(uiIndex)) {
     console.log("  • Building UI bundle...");
     const uiRes = Bun.spawnSync(["bun", "run", "build:ui"], { cwd: opts.repoRoot, stdout: "inherit", stderr: "inherit" });
-    if (uiRes.exitCode !== 0) throw new Error("UI build failed.");
+    if (uiRes.exitCode !== 0) throw new Error("UI build failed. Run bun run build:ui, then retry maistro setup.");
   }
 
   // 3. Daemon LaunchAgent
-  if (doDaemon) {
-    await opts.installDaemon();
-  } else {
-    await opts.ensureDaemon();
+  try {
+    if (doDaemon) await opts.installDaemon();
+    else await opts.ensureDaemon();
+  } catch (error) {
+    throw new Error(`Daemon setup failed (${error}). Run maistro doctor --strict, then retry maistro setup.`);
   }
 
   // 4. Native macOS App
@@ -289,24 +305,24 @@ export async function runSetup(opts: {
     if (appRes.exitCode === 0) {
       console.log("  ✓ Installed ~/Applications/mAIstro.app");
     } else {
-      console.log(`  ! Skipped mAIstro.app build: ${appRes.stderr.toString("utf8").trim()}`);
+      issues.push(`App build failed. Retry with bun run install:app\n${appRes.stderr.toString("utf8").trim()}`);
     }
   }
 
-  // 5. Core `maistro` skill
-  if (doCoreSkill) {
-    const srcSkill = join(opts.repoRoot, "skill");
-    const agentSkillTarget = join(homedir(), ".agents", "skills", "maistro");
-    linkOrCopySkill(srcSkill, agentSkillTarget, "symlink");
-    console.log(`  ✓ Linked skill -> ${agentSkillTarget}`);
+  function addSkill(source: string, target: string, mode: "symlink" | "copy") {
+    try {
+      const result = installSkill(source, target, mode);
+      console.log(`  • ${result} skill at ${target}`);
+      if (!existsSync(join(target, "SKILL.md"))) issues.push(`Check ${target} and rerun maistro setup.`);
+    } catch (error) {
+      issues.push(`${target} failed (${error}). Fix permissions or source and rerun maistro setup.`);
+    }
+  }
 
-    // Also link into Claude Code / Codex skill dirs if those harnesses are present
-    for (const harnessDir of [join(homedir(), ".claude"), join(homedir(), ".codex")]) {
-      if (existsSync(harnessDir)) {
-        const target = join(harnessDir, "skills", "maistro");
-        if (linkOrCopySkill(srcSkill, target, "symlink")) {
-          console.log(`  ✓ Linked skill -> ${target}`);
-        }
+  if (doCoreSkill) {
+    for (const dir of [".agents", ".claude", ".codex"]) {
+      if (dir === ".agents" || existsSync(join(homedir(), dir))) {
+        addSkill(join(opts.repoRoot, "skill"), join(homedir(), dir, "skills", "maistro"), "symlink");
       }
     }
   }
@@ -322,17 +338,12 @@ export async function runSetup(opts: {
       if (!s.enabled) continue;
       const src = join(starterRoot, s.name);
       const dst = join(homedir(), ".agents", "skills", s.name);
-      if (linkOrCopySkill(src, dst, "copy")) {
-        console.log(`  ✓ Installed starter skill -> ${dst}`);
-      } else {
-        console.log(`  • Kept existing skill at ${dst}`);
-      }
+      addSkill(src, dst, "copy");
     }
   }
 
   // 7. Welcome screen + open UI
   if (doWelcomeScreen) {
-    await opts.ensureDaemon();
     const baseHttp = `http://127.0.0.1:${opts.port}`;
     try {
       const res = await fetch(`${baseHttp}/api/screens`, {
@@ -346,14 +357,14 @@ export async function runSetup(opts: {
           open: false,
           spec: {
             title: `Welcome to mAIstro, ${userName}`,
-            subtitle: "Your native macOS + cmux orchestration inbox is live.",
+            subtitle: "Your local inbox is ready. Try a decision below.",
             blocks: [
               {
                 kind: "metrics",
                 id: "setup-status",
-                title: "Environment Ready",
+                title: "Setup status",
                 items: [
-                  { label: "Daemon", value: `:${opts.port}`, tone: "green", hint: "LaunchAgent active" },
+                  { label: "Daemon", value: `:${opts.port}`, tone: "green", hint: doDaemon ? "LaunchAgent installed" : "Session daemon" },
                   { label: "Native App", value: findNativeAppPath() ? "Installed" : "Browser", tone: "info" },
                   { label: "cmux", value: hasCmux ? "Detected" : "Missing", tone: hasCmux ? "green" : "amber" },
                 ],
@@ -363,20 +374,34 @@ export async function runSetup(opts: {
                 id: "first-ask",
                 title: "Try your first interactive screen",
                 lang: "bash",
-                code: `maistro ask <<'EOF'\n{\n  "title": "Pick a cache layer",\n  "blocks": [\n    {\n      "kind": "choice",\n      "id": "cache",\n      "title": "Backend",\n      "options": [\n        { "value": "sqlite", "label": "SQLite (WAL)", "recommended": true },\n        { "value": "redis", "label": "Redis" }\n      ]\n    }\n  ]\n}\nEOF`,
+                code: `maistro ask --model demo --effort low --open <<'EOF'\n{\n  "title": "Pick a cache layer",\n  "blocks": [\n    {\n      "kind": "choice",\n      "id": "cache",\n      "title": "Backend",\n      "options": [\n        { "value": "sqlite", "label": "SQLite (WAL)", "recommended": true },\n        { "value": "redis", "label": "Redis" }\n      ]\n    }\n  ]\n}\nEOF`,
+              },
+              {
+                kind: "card",
+                id: "check-answer",
+                title: "Check your first answer",
+                summary: "Paste the command into Terminal. It waits while you choose SQLite and submit in mAIstro.",
+                details: 'Look for "cache": "sqlite" under decisions in Terminal. Run `maistro history --limit 5` to find the saved screen.',
               },
             ],
           },
         }),
       });
-      const data = (await res.json()) as { url?: string };
-      const openUrl = data.url || `${baseHttp}/`;
-      Bun.spawn(["/usr/bin/open", ...buildOpenUiArgs(openUrl)], { stdout: "ignore", stderr: "ignore" });
-      console.log(`  ✓ Opened Welcome screen -> ${openUrl}`);
-    } catch {
-      // Non-fatal
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      const data = await res.json() as { url?: string };
+      if (!data.url) throw new Error("No Welcome URL");
+      const opened = Bun.spawnSync(["/usr/bin/open", ...buildOpenUiArgs(data.url)]);
+      if (opened.exitCode !== 0) throw new Error(opened.stderr.toString().trim());
+      console.log(`  ✓ Opened Welcome screen -> ${data.url}`);
+    } catch (error) {
+      issues.push(`Welcome failed (${error}). Retry with maistro open welcome.`);
     }
   }
 
+  if (issues.length) {
+    console.warn("\n  Setup partially completed.\n  • " + issues.join("\n  • "));
+    process.exitCode = 1;
+    return;
+  }
   console.log("\n  Done! Run `maistro doctor` anytime to verify your setup.\n");
 }

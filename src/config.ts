@@ -61,7 +61,7 @@ export function loadConfig(): ResolvedMaistroConfig {
         .map((d) => d.trim())
     : [];
   const port =
-    typeof raw.port === "number" && Number.isFinite(raw.port) && raw.port > 0
+    typeof raw.port === "number" && Number.isInteger(raw.port) && raw.port > 0 && raw.port <= 65535
       ? Math.trunc(raw.port)
       : 4747;
   return { userName, extraSkillDirs, port, standaloneQA: raw.standaloneQA !== false };
@@ -77,7 +77,7 @@ export function saveConfig(patch: MaistroConfig): ResolvedMaistroConfig {
 
 export function getDefaultPort(): number {
   const envPort = Number(process.env.MAISTRO_PORT);
-  if (Number.isFinite(envPort) && envPort > 0) return Math.trunc(envPort);
+  if (Number.isInteger(envPort) && envPort > 0 && envPort <= 65535) return Math.trunc(envPort);
   return loadConfig().port;
 }
 

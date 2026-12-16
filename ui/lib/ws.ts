@@ -1,3 +1,4 @@
+import type { ReplyUpdate } from "../../src/replies.ts";
 import type {
   AttachmentRef,
   ScreenResponse,
@@ -496,6 +497,7 @@ export async function deferItem(
 }
 
 export interface PaletteWsCallbacks {
+  onReply: (update: ReplyUpdate) => void;
   onState: (state: StateBroadcast) => void;
   onStatus: (status: WsConnectionStatus) => void;
 }
@@ -613,6 +615,10 @@ export class PaletteWsClient {
     socket.onmessage = (event) => {
       try {
         const msg = JSON.parse(String(event.data)) as Partial<Omit<StateBroadcast, "type">> & { type?: string };
+        if (msg.type === "reply") {
+          this.callbacks.onReply(msg as ReplyUpdate);
+          return;
+        }
         if (msg.type === "reload") {
           window.location.reload();
           return;

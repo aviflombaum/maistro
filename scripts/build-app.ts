@@ -220,6 +220,8 @@ async function main() {
     [
       "swiftc",
       "-O",
+      "-target",
+      `${process.arch === "arm64" ? "arm64" : "x86_64"}-apple-macosx13.0`,
       "-parse-as-library",
       SWIFT_SRC,
       "-o",

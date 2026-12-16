@@ -10,6 +10,7 @@ import type {
   StateBroadcast,
   WorkspaceSummary,
 } from "../src/types.ts";
+import { withReply } from "../src/replies.ts";
 import { CommandPalette } from "./components/CommandPalette.tsx";
 import { DecisionsView } from "./components/DecisionsView.tsx";
 import { DeferredView } from "./components/DeferredView.tsx";
@@ -21,6 +22,7 @@ import { Button } from "./components/ui/button.tsx";
 import { TooltipProvider } from "./components/ui/tooltip.tsx";
 import { getScreenTitle, isModifiedClick, isParkedStatus, isStaleStatus } from "./lib/helpers.ts";
 import { cn } from "./lib/utils.ts";
+import { useInboxHistory } from "./lib/useInboxHistory.ts";
 import {
   clearAllNotifications,
   dismissNotification,
@@ -169,7 +171,10 @@ function App() {
   const [route, setRoute] = useState<Route>(() =>
     parseRoute(window.location.pathname, window.location.search),
   );
-  const [screens, setScreens] = useState<ScreenRecord[]>([]);
+  const [liveScreens, setScreens] = useState<ScreenRecord[]>([]);
+  const { screens, setHistoryScreens, loadOlder, pageStatus, linkStatus } = useInboxHistory(
+    liveScreens, "screenId" in route ? route.screenId : undefined,
+  );
   const [workspaces, setWorkspaces] = useState<WorkspaceSummary[]>([]);
   const [liveAgents, setLiveAgents] = useState<LiveAgentSession[]>([]);
   const [notifications, setNotifications] = useState<NotificationEvent[]>([]);
@@ -251,6 +256,13 @@ function App() {
     const client = new PaletteWsClient(
       {
         onStatus: setWsStatus,
+        onReply: (reply) => {
+          const apply = (items: ScreenRecord[]) => items.some(s => s.id === reply.screenId)
+            ? items.map(s => withReply(s, reply))
+            : items;
+          setScreens(apply);
+          setHistoryScreens(apply);
+        },
         onState: (state: StateBroadcast) => {
           setVersion(state.version || "1.0.0");
           if (state.userName) setUserName(state.userName);
@@ -464,8 +476,7 @@ function App() {
   const activeScreen = useMemo(() => {
     if (route.kind === "decisions" || route.kind === "deferred") return null;
     if (route.screenId) {
-      const exact = screens.find((s) => s.id === route.screenId);
-      if (exact) return exact;
+      return screens.find((s) => s.id === route.screenId) ?? null;
     }
     // Auto-select top pending or most recent screen in current view
     const sorted = [...listScreens].sort((a, b) => {
@@ -656,6 +667,8 @@ function App() {
               isStaleView={route.kind === "stale"}
               isFinishedView={route.kind === "finished" || route.kind === "waiting" || route.kind === "filed"}
               screens={listScreens}
+              onLoadOlder={loadOlder}
+              pageStatus={pageStatus}
               workspaces={workspaces}
               selectedScreenId={activeScreen?.id}
               activeTag={activeTag}
@@ -697,7 +710,11 @@ function App() {
                 )}
               </div>
 
-              {activeScreen ? (
+              {linkStatus ? (
+                <div role="status" className="flex flex-1 items-center justify-center text-sm text-muted-foreground">
+                  {linkStatus}
+                </div>
+              ) : activeScreen ? (
                 <ScreenView
                   screen={activeScreen}
                   workspaces={workspaces}

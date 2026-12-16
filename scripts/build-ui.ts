@@ -2,8 +2,10 @@
 import { copyFileSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
+import { getDefaultPort } from "../src/config.ts";
+
 const ROOT = join(import.meta.dir, "..");
-const DIST = join(ROOT, "dist", "ui");
+const DIST = join(ROOT, "dist", process.env.MAISTRO_DEV === "1" ? "dev-ui" : "ui");
 
 mkdirSync(DIST, { recursive: true });
 for (const entry of readdirSync(DIST)) {
@@ -77,10 +79,10 @@ const html = `<!doctype html>
 `;
 
 writeFileSync(join(DIST, "index.html"), html, "utf8");
-console.log(`[build-ui] built ${build.outputs.length} JS/asset files + app.css -> dist/ui/ (entry: ${entryName})`);
+console.log(`[build-ui] built ${build.outputs.length} JS/asset files + app.css -> ${DIST}/ (entry: ${entryName})`);
 
 // Deterministically notify running local daemon to hot-reload connected browser tabs
-const port = Number(process.env.MAISTRO_PORT || 4747);
+const port = getDefaultPort();
 try {
   const res = await fetch(`http://127.0.0.1:${port}/api/reload`, {
     method: "POST",

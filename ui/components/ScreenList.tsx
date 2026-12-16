@@ -90,6 +90,8 @@ interface ScreenListProps {
   isStaleView: boolean;
   isFinishedView?: boolean;
   screens: ScreenRecord[];
+  onLoadOlder?: () => void;
+  pageStatus: "idle" | "loading" | "error";
   workspaces: WorkspaceSummary[];
   selectedScreenId?: string;
   activeTag: string | null;
@@ -108,6 +110,8 @@ export function ScreenList({
   isStaleView,
   isFinishedView = false,
   screens,
+  onLoadOlder,
+  pageStatus,
   workspaces,
   selectedScreenId,
   activeTag,
@@ -1047,6 +1051,16 @@ export function ScreenList({
               </div>
             );
           })
+        )}
+        {onLoadOlder && (
+          <Button
+            variant="ghost"
+            className="w-full rounded-none text-xs text-muted-foreground"
+            disabled={pageStatus === "loading"}
+            onClick={onLoadOlder}
+          >
+            {pageStatus === "loading" ? "Loading…" : pageStatus === "error" ? "Retry loading older screens" : "Load older screens"}
+          </Button>
         )}
       </div>
     </section>

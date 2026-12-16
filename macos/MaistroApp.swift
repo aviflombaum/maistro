@@ -34,7 +34,11 @@ final class MaistroAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
 
     override init() {
         let env = ProcessInfo.processInfo.environment
-        let port = env["MAISTRO_PORT"] ?? "4747"
+        struct Config: Decodable { let port: Int? }
+        let configURL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/maistro/config.json")
+        let config = (try? Data(contentsOf: configURL)).flatMap { try? JSONDecoder().decode(Config.self, from: $0) }
+        let port = [env["MAISTRO_PORT"].flatMap(Int.init), config?.port]
+            .compactMap { $0 }.first { (1...65535).contains($0) } ?? 4747
         let rawBase = env["MAISTRO_URL"] ?? "http://127.0.0.1:\(port)/"
         let parsedBase = URL(string: rawBase) ?? URL(string: "http://127.0.0.1:4747/")!
         self.baseURL = parsedBase
@@ -451,6 +455,30 @@ final class MaistroAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
             return
         }
 
+        if url.scheme == "maistro-recovery" {
+            decisionHandler(.cancel)
+            guard isShowingOfflinePage, navigationAction.navigationType == .linkActivated else { return }
+            if url.host == "doctor" {
+                let port = baseURL.port ?? 4747
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString("MAISTRO_PORT=\(port) maistro doctor --strict", forType: .string)
+            } else if url.host == "log" {
+                let home = FileManager.default.homeDirectoryForCurrentUser
+                let plist = home.appendingPathComponent("Library/LaunchAgents/dev.maistro.daemon.plist")
+                let installedPath = NSDictionary(contentsOf: plist)?["StandardErrorPath"] as? String
+                let state = ProcessInfo.processInfo.environment["MAISTRO_STATE_DIR"] ?? home.appendingPathComponent(".local/state/maistro").path
+                let log = URL(fileURLWithPath: installedPath ?? "\(state)/daemon.log")
+                if FileManager.default.fileExists(atPath: log.path) {
+                    NSWorkspace.shared.activateFileViewerSelecting([log])
+                } else {
+                    let alert = NSAlert()
+                    alert.messageText = "No daemon log found"
+                    alert.informativeText = log.path
+                    alert.beginSheetModal(for: window)
+                }
+            }
+            return
+        }
         if isLocalURL(url) {
             decisionHandler(.allow)
             return
@@ -504,6 +532,7 @@ final class MaistroAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
                 .card { text-align: center; max-width: 360px; padding: 28px; }
                 h1 { font-size: 16px; font-weight: 600; margin: 0 0 8px; }
                 p { font-size: 13px; color: #94a3b8; margin: 0; line-height: 1.5; }
+                a { color: #a5b4fc; }
                 code { font-size: 12px; color: #818cf8; }
               </style>
             </head>
@@ -511,6 +540,7 @@ final class MaistroAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
               <div class="card">
                 <h1>Connecting to mAIstro daemon…</h1>
                 <p>Waiting for <code>\(escapedURL)</code> to respond. Retrying automatically.</p>
+                <p style="margin-top:16px"><a href="maistro-recovery://doctor">Copy diagnostic command</a> · <a href="maistro-recovery://log">Reveal daemon log</a></p>
               </div>
             </body>
             </html>

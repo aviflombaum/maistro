@@ -17,6 +17,10 @@ mAIstro is an opinionated, local-first orchestration inbox built around a specif
 
 ## Local Development & Verification
 
+After `bun install`, run `bun run dev` and open the printed URL. The command starts a local daemon on a free port, creates a sample screen in a temporary home, and watches `ui/`. Rebuilds go to `dist/dev-ui` and reload the development inbox. Live cmux access is disabled. Press Control-C to stop both processes and move temporary state to Trash.
+
+The normal `build:ui` command below updates the installed inbox if it runs from this checkout.
+
 ```bash
 # Install dependencies
 bun install

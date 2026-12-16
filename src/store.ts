@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { getStateDir } from "./config.ts";
+import { classifyBlocks } from "./blocks.ts";
 import {
   slugifyWorkspace,
   type ArtifactInput,
@@ -135,7 +136,7 @@ interface LegacyScreen {
   response?: ScreenResponse;
 }
 
-export function resolveDbConfig(port: number): DbConfig {
+export function resolveDbConfig(_port: number): DbConfig {
   const dbOverride = process.env.MAISTRO_DB_FILE;
   if (dbOverride !== undefined) {
     const trimmed = dbOverride.trim();
@@ -162,10 +163,6 @@ export function resolveDbConfig(port: number): DbConfig {
       persisted: true,
       isCanonicalDefault: false,
     };
-  }
-
-  if (port !== 4747) {
-    return { path: ":memory:", persisted: false, isCanonicalDefault: false };
   }
 
   return {
@@ -715,6 +712,8 @@ export class PaletteStore {
       this.db.run("ALTER TABLE screens ADD COLUMN prs_json TEXT NOT NULL DEFAULT '[]';");
     }
     this.db.run("UPDATE screens SET updated_at = created_at WHERE updated_at = 0;");
+    this.db.run("CREATE INDEX IF NOT EXISTS idx_screens_created ON screens(created_at)");
+    this.db.run("CREATE INDEX IF NOT EXISTS idx_screens_updated ON screens(updated_at)");
   }
 
   private maybeMigrateLegacyState(): void {
@@ -1277,12 +1276,7 @@ export class PaletteStore {
     // - reopen back out of "done"/"review" if an item is reopened
     if (patch.itemStates && typeof patch.itemStates === "object" && patch.status === undefined) {
       const blocks = Array.isArray(existing.spec.blocks) ? (existing.spec.blocks as PaletteBlock[]) : [];
-      const actionable = blocks.filter((b) => {
-        if (typeof nextActionableOverrides[b.id] === "boolean") return nextActionableOverrides[b.id];
-        if (typeof b.actionable === "boolean") return b.actionable;
-        return b.kind === "task" || b.kind === "choice" || b.kind === "checklist" || b.kind === "diff";
-      });
-      const tracked = actionable.length > 0 ? actionable : blocks;
+      const { tracked } = classifyBlocks(blocks, nextActionableOverrides);
       if (tracked.length > 0) {
         const allDoneOrDeferred = tracked.every((b) => {
           const st = nextItemStates[b.id]?.state;
@@ -1515,6 +1509,47 @@ export class PaletteStore {
     return records;
   }
 
+  listInboxScreens(): ScreenRecord[] {
+    // Keep pending asks visible regardless of age. Include recent edits so replies
+    // and status changes on a historical screen also reach connected clients.
+    const rows = this.db.query<ScreenRow, []>(`
+      WITH recent AS (SELECT rowid FROM screens ORDER BY created_at DESC, rowid DESC LIMIT 200),
+           edited AS (SELECT rowid FROM screens ORDER BY updated_at DESC, rowid DESC LIMIT 20)
+      SELECT * FROM screens WHERE rowid IN (
+        SELECT rowid FROM recent
+        UNION SELECT rowid FROM edited
+        UNION SELECT rowid FROM screens WHERE archived_at IS NULL AND status = 'pending'
+      )
+      ORDER BY created_at, rowid
+    `).all();
+    return rows.map(mapScreenRow);
+  }
+
+  listInboxHistory(before: string) {
+    // The rowid breaks ties between screens created in the same millisecond.
+    const rows = this.db.query<ScreenRow, [string]>(`
+      SELECT * FROM screens WHERE (created_at, rowid) <
+        (SELECT created_at, rowid FROM screens WHERE id = ?)
+      ORDER BY created_at DESC, rowid DESC LIMIT 101
+    `).all(before);
+    return { screens: rows.slice(0, 100).map(mapScreenRow), hasMore: rows.length > 100 };
+  }
+
+  listDeferredRoots(): string[] {
+    // Match the inbox's recent screen window, including archived screens.
+    const rows = this.db.query<{ path: string | null }, []>(`
+      WITH recent AS (
+        SELECT repo_path, provenance_json FROM screens
+        ORDER BY created_at DESC, rowid DESC LIMIT 200
+      )
+      SELECT repo_path AS path FROM workspaces
+      UNION SELECT repo_path FROM recent
+      UNION SELECT CASE WHEN json_valid(provenance_json)
+                        THEN json_extract(provenance_json, '$.cwd') END FROM recent
+    `).all();
+    return rows.flatMap(({ path }) => typeof path === "string" && path.trim() ? [path] : []);
+  }
+
   listWorkspaces(includeArchived = false): WorkspaceSummary[] {
     const where = includeArchived ? "" : "WHERE w.archived_at IS NULL";
     const rows = this.db
@@ -1583,21 +1618,39 @@ export class PaletteStore {
     return rows.map(mapDecisionRow);
   }
 
+  private *exportRecords(workspace?: string) {
+    const rows = this.db.query<ScreenRow, string[]>(`
+      SELECT * FROM screens
+      WHERE archived_at IS NULL ${workspace ? "AND workspace = ?" : ""}
+        AND (status IN ('answered', 'superseded', 'dismissed') OR trim(notes) <> ''
+             OR EXISTS (SELECT 1 FROM decisions WHERE screen_id = screens.id))
+      ORDER BY created_at DESC, rowid DESC
+    `);
+    const decisions = this.db.query<DecisionRow, [string]>(`
+      SELECT * FROM decisions WHERE screen_id IN (SELECT value FROM json_each(?)) ORDER BY id
+    `);
+    const batch = (screens: ScreenRecord[]) => {
+      const byScreen = new Map<string, DecisionEntry[]>();
+      for (const row of decisions.all(JSON.stringify(screens.map(s => s.id)))) {
+        const entries = byScreen.get(row.screen_id) ?? [];
+        entries.push(mapDecisionRow(row));
+        byScreen.set(row.screen_id, entries);
+      }
+      return screens.map(screen => ({ screen, entries: byScreen.get(screen.id) ?? [] }));
+    };
+    let page: ScreenRecord[] = [];
+    for (const row of rows.iterate(...(workspace ? [workspace] : []))) {
+      page.push(mapScreenRow(row));
+      if (page.length === 200) {
+        yield* batch(page);
+        page = [];
+      }
+    }
+    if (page.length) yield* batch(page);
+  }
+
   exportMarkdown(workspace?: string): string {
     const normalizedWs = workspace && workspace !== "*" ? slugifyWorkspace(workspace) : undefined;
-    const screens = this.listScreens({
-      workspace: normalizedWs,
-      includeArchived: false,
-      limit: 500,
-      order: "desc",
-    }).filter(
-      (s) =>
-        s.status === "answered" ||
-        s.status === "superseded" ||
-        s.status === "dismissed" ||
-        s.notes.trim().length > 0,
-    );
-
     const lines: string[] = [
       "# mAIstro Decision Log",
       "",
@@ -1605,16 +1658,9 @@ export class PaletteStore {
       "",
     ];
 
-    if (screens.length === 0) {
-      lines.push("_No recorded decisions yet._");
-      return lines.join("\n");
-    }
-
-    const decisionStmt = this.db.query<DecisionRow, [string]>(
-      "SELECT * FROM decisions WHERE screen_id = ? ORDER BY id ASC",
-    );
-
-    for (const screen of screens) {
+    let hasRecords = false;
+    for (const { screen, entries } of this.exportRecords(normalizedWs)) {
+      hasRecords = true;
       const title = screen.title || "Untitled Palette";
       const statusBadge =
         screen.status === "superseded"
@@ -1626,7 +1672,6 @@ export class PaletteStore {
               : screen.status === "filed"
                 ? " [FILED]"
                 : "";
-      const entries = decisionStmt.all(screen.id).map(mapDecisionRow);
 
       lines.push(`## ${title}${statusBadge}`);
       lines.push(`- **Date:** ${formatUtcDate(screen.answeredAt ?? screen.createdAt)}`);
@@ -1713,6 +1758,7 @@ export class PaletteStore {
       }
     }
 
+    if (!hasRecords) lines.push("_No recorded decisions yet._");
     return lines.join("\n").trimEnd() + "\n";
   }
 

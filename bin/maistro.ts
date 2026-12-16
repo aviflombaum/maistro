@@ -78,6 +78,10 @@ interface ParsedFlags {
   archived: boolean;
   limit?: number;
   markDelivered: boolean;
+  strict: boolean;
+  dryRun: boolean;
+  noOpen: boolean;
+  noStarters: boolean;
   omakase: boolean;
   help: boolean;
 }
@@ -104,6 +108,10 @@ function parseCliArgs(argv: string[]): ParsedCli {
     undelivered: false,
     archived: false,
     markDelivered: false,
+    strict: false,
+    dryRun: false,
+    noOpen: false,
+    noStarters: false,
     omakase: false,
     help: false,
   };
@@ -151,6 +159,14 @@ function parseCliArgs(argv: string[]): ParsedCli {
       flags.open = true;
     } else if (arg === "--silent") {
       flags.silent = true;
+    } else if (arg === "--strict") {
+      flags.strict = true;
+    } else if (arg === "--dry-run") {
+      flags.dryRun = true;
+    } else if (arg === "--no-open") {
+      flags.noOpen = true;
+    } else if (arg === "--no-starter-skills") {
+      flags.noStarters = true;
     } else if (arg === "--json") {
       flags.json = true;
     } else if (arg === "--undelivered") {
@@ -468,7 +484,8 @@ function buildLaunchdPlist(): string {
     <key>HOME</key>
     <string>${xmlEscape(homedir())}</string>
     <key>MAISTRO_PORT</key>
-    <string>4747</string>
+    <string>${PORT}</string>
+    ${process.env.MAISTRO_STATE_DIR?.trim() ? `<key>MAISTRO_STATE_DIR</key><string>${xmlEscape(STATE_DIR)}</string>` : ""}
   </dict>
 </dict>
 </plist>
@@ -476,7 +493,10 @@ function buildLaunchdPlist(): string {
 }
 
 function tryKickstartLaunchd(): boolean {
-  if (process.platform !== "darwin" || PORT !== 4747 || !existsSync(LAUNCHD_PLIST)) return false;
+  if (process.platform !== "darwin" || !existsSync(LAUNCHD_PLIST)) return false;
+  const plist = readFileSync(LAUNCHD_PLIST, "utf8");
+  const installedPort = plist.match(/<key>MAISTRO_PORT<\/key>\s*<string>(\d+)<\/string>/)?.[1];
+  if (Number(installedPort) !== PORT) return false;
   const domain = guiDomain();
   const target = `${domain}/${LAUNCHD_LABEL}`;
   const kick = spawnSync("/bin/launchctl", ["kickstart", "-k", target], { stdio: "ignore" });
@@ -532,7 +552,7 @@ async function installLaunchd(): Promise<void> {
 
   const domain = guiDomain();
   const target = `${domain}/${LAUNCHD_LABEL}`;
-  // Stop any previously loaded LaunchAgent or ad-hoc daemon on 4747 so launchd owns the port cleanly
+  // Stop any previously loaded LaunchAgent or ad-hoc daemon on the configured port so launchd owns the port cleanly
   spawnSync("/bin/launchctl", ["bootout", target], { stdio: "ignore" });
   if (await getStatus()) {
     await fetch(`${BASE_HTTP}/api/stop`, { method: "POST" }).catch(() => {});
@@ -730,9 +750,9 @@ Commands:
       Export Markdown decision log to stdout
   maistro open [workspace]
       Ensure daemon is running & open http://127.0.0.1:${PORT}/ (or /w/<workspace>)
-  maistro setup [--omakase]
+  maistro setup [--omakase] [--dry-run] [--no-open] [--no-starter-skills]
       Interactive Omakase/Configure setup wizard (daemon, mAIstro.app, skills, config)
-  maistro doctor [--json]
+  maistro doctor [--json] [--strict]
       Check macOS, cmux, daemon, LaunchAgent, mAIstro.app, and skill health
   maistro install | uninstall
       Install or remove macOS LaunchAgent (KeepAlive + RunAtLoad)
@@ -758,6 +778,9 @@ async function main() {
       repoRoot: resolve(__dirname, ".."),
       port: PORT,
       omakaseFlag: flags.omakase,
+      dryRun: flags.dryRun,
+      noOpen: flags.noOpen,
+      noStarters: flags.noStarters,
       installDaemon: installLaunchd,
       ensureDaemon,
     });
@@ -768,6 +791,7 @@ async function main() {
     const ok = await runDoctor({
       port: PORT,
       launchdPlist: LAUNCHD_PLIST,
+      strict: flags.strict,
       json: flags.json,
     });
     process.exit(ok ? 0 : 1);
