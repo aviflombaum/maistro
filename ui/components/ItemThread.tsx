@@ -1,5 +1,5 @@
 import { Send } from "lucide-react";
-import { useState } from "react";
+import { memo, useMemo, useState } from "react";
 import type { AttachmentRef, PaletteBlock, ThreadMessage } from "../../src/types.ts";
 import { formatRelativeTime } from "../lib/helpers.ts";
 import { renderMarkdown } from "../lib/markdown.ts";
@@ -64,6 +64,54 @@ interface ItemThreadProps {
   onRemove: (id: string) => void;
   onSend: () => void;
 }
+
+const ThreadMessageBubble = memo(function ThreadMessageBubble({
+  msg,
+  userName,
+}: {
+  msg: ThreadMessage;
+  userName: string;
+}) {
+  const renderedHtml = useMemo(() => (msg.text ? renderMarkdown(msg.text) : ""), [msg.text]);
+  return (
+    <div
+      className={cn(
+        "rounded-md border px-3 py-2 text-xs",
+        msg.role === "user"
+          ? "border-border/70 bg-muted/35"
+          : "border-sky-500/25 bg-sky-500/[0.05]",
+      )}
+    >
+      <div className="mb-1 flex items-center justify-between gap-2 text-[10.5px] text-muted-foreground">
+        <span className="font-semibold text-foreground/85">
+          {msg.role === "user" ? userName : msg.author || "Agent"}
+        </span>
+        <span className="flex items-center gap-1.5">
+          {msg.streaming && (
+            <span className="inline-flex items-center gap-1 text-sky-600 dark:text-sky-400">
+              <span className="size-1.5 rounded-full bg-sky-500 animate-pulse" />
+              Streaming…
+            </span>
+          )}
+          <span>{formatRelativeTime(msg.createdAt)}</span>
+        </span>
+      </div>
+      {msg.text ? (
+        <div
+          className="palette-prose text-xs"
+          dangerouslySetInnerHTML={{ __html: renderedHtml }}
+        />
+      ) : (
+        <p className="text-xs italic text-muted-foreground">
+          Thinking &amp; reading repo context…
+        </p>
+      )}
+      {msg.attachments && msg.attachments.length > 0 && (
+        <AttachmentStrip attachments={msg.attachments} />
+      )}
+    </div>
+  );
+});
 
 export function ItemThread({
   block, threadMessages, userName, commentOpen, blockComment, blockAttachments,
@@ -146,43 +194,7 @@ export function ItemThread({
       onClick={(e) => e.stopPropagation()}
     >
       {threadMessages.map((msg) => (
-        <div
-          key={msg.id}
-          className={cn(
-            "rounded-md border px-3 py-2 text-xs",
-            msg.role === "user"
-              ? "border-border/70 bg-muted/35"
-              : "border-sky-500/25 bg-sky-500/[0.05]",
-          )}
-        >
-          <div className="mb-1 flex items-center justify-between gap-2 text-[10.5px] text-muted-foreground">
-            <span className="font-semibold text-foreground/85">
-              {msg.role === "user" ? userName : msg.author || "Agent"}
-            </span>
-            <span className="flex items-center gap-1.5">
-              {msg.streaming && (
-                <span className="inline-flex items-center gap-1 text-sky-600 dark:text-sky-400">
-                  <span className="size-1.5 rounded-full bg-sky-500 animate-pulse" />
-                  Streaming…
-                </span>
-              )}
-              <span>{formatRelativeTime(msg.createdAt)}</span>
-            </span>
-          </div>
-          {msg.text ? (
-            <div
-              className="palette-prose text-xs"
-              dangerouslySetInnerHTML={{ __html: renderMarkdown(msg.text) }}
-            />
-          ) : (
-            <p className="text-xs italic text-muted-foreground">
-              Thinking &amp; reading repo context…
-            </p>
-          )}
-          {msg.attachments && msg.attachments.length > 0 && (
-            <AttachmentStrip attachments={msg.attachments} />
-          )}
-        </div>
+        <ThreadMessageBubble key={msg.id} msg={msg} userName={userName} />
       ))}
       {composer}
     </div>

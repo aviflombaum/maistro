@@ -18,6 +18,7 @@ async function rebuild() {
   try {
     const proc = Bun.spawn([process.execPath, "run", BUILD_SCRIPT], {
       cwd: ROOT,
+      env: { ...process.env, MAISTRO_UI_DEV: "1" },
       stdio: ["ignore", "inherit", "inherit"],
     });
     await proc.exited;

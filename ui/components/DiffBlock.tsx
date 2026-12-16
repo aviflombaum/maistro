@@ -70,6 +70,11 @@ export function DiffBlockView({
     () => lineComments.map((c) => `${c.line}:${c.text}`).join("|"),
     [lineComments],
   );
+  const [debouncedCommentsKey, setDebouncedCommentsKey] = useState(lineCommentsKey);
+  useEffect(() => {
+    const t = window.setTimeout(() => setDebouncedCommentsKey(lineCommentsKey), 250);
+    return () => window.clearTimeout(t);
+  }, [lineCommentsKey]);
 
   const openLineNumbers = useMemo(() => {
     const set = new Set<number>(activeLines);
@@ -183,7 +188,7 @@ export function DiffBlockView({
         }
       }
     };
-  }, [block.diff, block.path, theme, diffStyle, lineCommentsKey]);
+  }, [block.diff, block.path, theme, diffStyle, debouncedCommentsKey]);
 
   const handleCopy = async () => {
     if (await copyToClipboard(block.diff)) {

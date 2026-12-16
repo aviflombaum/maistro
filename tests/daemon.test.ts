@@ -117,6 +117,7 @@ async function spawnTestDaemon(port: number, extraEnv: Record<string, string> = 
       ...process.env,
       MAISTRO_PORT: String(port),
       MAISTRO_DISABLE_POLL: "1",
+      MAISTRO_NO_OPEN: "1",
       MAISTRO_DB_FILE: extraEnv.MAISTRO_STATE_FILE || extraEnv.MAISTRO_STATE_DIR ? undefined : "none",
       ...extraEnv,
     },

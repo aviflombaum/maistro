@@ -58,7 +58,7 @@ function splitMarkdownWithMermaid(source: string): MarkdownSegment[] {
   return segments;
 }
 
-let lastPreviewMermaidTheme: string | null = null;
+import { ensureMermaidInitialized } from "./FlowBlock.tsx";
 
 function InlineMermaidDiagram({ code, theme }: { code: string; theme: "dark" | "light" }) {
   const uid = useId().replace(/[^a-zA-Z0-9_-]/g, "");
@@ -72,32 +72,7 @@ function InlineMermaidDiagram({ code, theme }: { code: string; theme: "dark" | "
       .then(async (mod) => {
         if (cancelled) return;
         const mermaid = mod.default;
-        if (lastPreviewMermaidTheme !== theme) {
-          lastPreviewMermaidTheme = theme;
-          mermaid.initialize({
-            startOnLoad: false,
-            securityLevel: "strict",
-            theme: theme === "dark" ? "dark" : "default",
-            themeVariables:
-              theme === "dark"
-                ? {
-                    background: "#0c0e14",
-                    primaryColor: "#1e2230",
-                    primaryTextColor: "#eef2f6",
-                    primaryBorderColor: "#6366f1",
-                    lineColor: "#64748b",
-                    secondaryColor: "#171b26",
-                    tertiaryColor: "#12151e",
-                  }
-                : {
-                    background: "#f8fafc",
-                    primaryColor: "#eef2ff",
-                    primaryTextColor: "#0f172a",
-                    primaryBorderColor: "#4f46e5",
-                    lineColor: "#64748b",
-                  },
-          });
-        }
+        ensureMermaidInitialized(mermaid, theme);
         const renderId = `art_mmd_${uid}_${theme}_${Date.now().toString(36)}`;
         const res = await mermaid.render(renderId, code);
         if (!cancelled) {

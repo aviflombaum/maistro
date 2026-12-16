@@ -33,7 +33,7 @@ Prefer to clone and inspect first?
 ```bash
 git clone https://github.com/aviflombaum/maistro.git
 cd maistro
-bun install && bun link
+bun install && bun run build:ui && bun link
 maistro setup
 ```
 
@@ -128,7 +128,8 @@ EOF
 | `maistro done <id> [items...]` | Mark screen/items **Done** |
 | `maistro open [workspace]` | Ensure daemon is running & focus `mAIstro.app` (or browser) |
 | `maistro history \| search \| export` | Browse, search, or export the SQLite decision ledger to Markdown |
-| `maistro install \| uninstall \| status \| stop` | Manage the persistent macOS LaunchAgent daemon |
+| `maistro install \| uninstall \| upgrade` | Install, remove, or rebuild & reload the persistent macOS LaunchAgent + app |
+| `maistro status \| stop \| logs \| version` | Inspect daemon status, stop daemon, tail daemon logs, or print version |
 
 ---
 

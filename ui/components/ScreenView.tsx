@@ -41,7 +41,7 @@ import {
   X,
   Zap,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Component, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import type {
   ArtifactRef,
   AttachmentRef,
@@ -197,6 +197,34 @@ function buildInitialState(screen: ScreenRecord, blocks: PaletteBlock[]) {
     note: "",
     fromDraft: false,
   };
+}
+
+class BlockErrorBoundary extends Component<
+  { blockId: string; children: ReactNode },
+  { error: string | null }
+> {
+  override state: { error: string | null } = { error: null };
+
+  static getDerivedStateFromError(err: unknown): { error: string } {
+    return { error: err instanceof Error ? err.message : "Failed to render block" };
+  }
+
+  override componentDidUpdate(prevProps: { blockId: string }) {
+    if (prevProps.blockId !== this.props.blockId && this.state.error) {
+      this.setState({ error: null });
+    }
+  }
+
+  override render() {
+    if (this.state.error) {
+      return (
+        <div className="rounded-md border border-rose-500/35 bg-rose-500/[0.06] px-3 py-2 text-xs text-rose-700 dark:text-rose-300">
+          Block <code className="font-mono">{this.props.blockId}</code> failed to render: {this.state.error}
+        </div>
+      );
+    }
+    return this.props.children;
+  }
 }
 
 export function ScreenView({
@@ -374,6 +402,15 @@ export function ScreenView({
   );
   const canDispatchCmux = hasCmuxTarget;
   const isWaiterLive = screen.hasWaiter === true;
+  const [, setWaiterGraceTick] = useState(0);
+  const isWithinWaiterGrace =
+    screen.status === "pending" && !isWaiterLive && Date.now() - screen.createdAt < 3000;
+  useEffect(() => {
+    if (!isWithinWaiterGrace) return;
+    const rem = Math.max(50, 3050 - (Date.now() - screen.createdAt));
+    const t = window.setTimeout(() => setWaiterGraceTick((n) => n + 1), rem);
+    return () => window.clearTimeout(t);
+  }, [isWithinWaiterGrace, screen.id, screen.createdAt]);
 
   const commitTitle = () => {
     setEditingTitle(false);
@@ -943,83 +980,72 @@ export function ScreenView({
   };
 
   // Keyboard shortcuts: J/K navigate rows, 1-9 select choice, C comment, S star, X select, Cmd/Ctrl+Enter submit/execute
+  const keyDownHandlerRef = useRef<(e: KeyboardEvent) => void>(() => {});
+  keyDownHandlerRef.current = (e: KeyboardEvent) => {
+    if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+      if (selectedItems.size > 0) {
+        e.preventDefault();
+        void handleExecuteItems(Array.from(selectedItems));
+      } else if (!readOnly && screen.mode === "ask") {
+        e.preventDefault();
+        handleSubmit();
+      }
+      return;
+    }
+
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    if (isTypingTarget(e.target)) return;
+    if (blocks.length === 0) return;
+
+    if (e.key === "j" || e.key === "J") {
+      e.preventDefault();
+      setFocusedIndex((prev) => {
+        const next = Math.min(Math.max(0, visibleOpenBlocks.length - 1), prev + 1);
+        blockRefs.current[next]?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        return next;
+      });
+    } else if (e.key === "k" || e.key === "K") {
+      e.preventDefault();
+      setFocusedIndex((prev) => {
+        const next = Math.max(0, prev - 1);
+        blockRefs.current[next]?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        return next;
+      });
+    } else if (e.key === "c" || e.key === "C") {
+      const targetBlock = visibleOpenBlocks[focusedIndex];
+      if (!targetBlock) return;
+      e.preventDefault();
+      setOpenComments((prev) => ({ ...prev, [targetBlock.id]: true }));
+      window.setTimeout(() => {
+        commentRefs.current[targetBlock.id]?.focus();
+      }, 15);
+    } else if (e.key === "s" || e.key === "S") {
+      const targetBlock = visibleOpenBlocks[focusedIndex];
+      if (!targetBlock) return;
+      e.preventDefault();
+      handleToggleStar(targetBlock.id);
+    } else if (e.key === "x" || e.key === "X") {
+      const targetBlock = visibleOpenBlocks[focusedIndex];
+      if (!targetBlock || !isActionableBlock(targetBlock, screen.actionableOverrides)) return;
+      e.preventDefault();
+      handleToggleSelectItem(targetBlock.id);
+    } else if (/^[1-9]$/.test(e.key)) {
+      const targetBlock = visibleOpenBlocks[focusedIndex];
+      if (!targetBlock || targetBlock.kind !== "choice" || readOnly) return;
+      const optIdx = Number(e.key) - 1;
+      const opt = (targetBlock.options ?? [])[optIdx];
+      if (opt) {
+        e.preventDefault();
+        handleSelectChoice(targetBlock, opt.value);
+      }
+    }
+  };
+
   useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
-        if (selectedItems.size > 0) {
-          e.preventDefault();
-          void handleExecuteItems(Array.from(selectedItems));
-        } else if (!readOnly && screen.mode === "ask") {
-          e.preventDefault();
-          handleSubmit();
-        }
-        return;
-      }
-
-      if (e.metaKey || e.ctrlKey || e.altKey) return;
-      if (isTypingTarget(e.target)) return;
-      if (blocks.length === 0) return;
-
-      if (e.key === "j" || e.key === "J") {
-        e.preventDefault();
-        setFocusedIndex((prev) => {
-          const next = Math.min(Math.max(0, visibleOpenBlocks.length - 1), prev + 1);
-          blockRefs.current[next]?.scrollIntoView({ behavior: "smooth", block: "nearest" });
-          return next;
-        });
-      } else if (e.key === "k" || e.key === "K") {
-        e.preventDefault();
-        setFocusedIndex((prev) => {
-          const next = Math.max(0, prev - 1);
-          blockRefs.current[next]?.scrollIntoView({ behavior: "smooth", block: "nearest" });
-          return next;
-        });
-      } else if (e.key === "c" || e.key === "C") {
-        const targetBlock = visibleOpenBlocks[focusedIndex];
-        if (!targetBlock) return;
-        e.preventDefault();
-        setOpenComments((prev) => ({ ...prev, [targetBlock.id]: true }));
-        window.setTimeout(() => {
-          commentRefs.current[targetBlock.id]?.focus();
-        }, 15);
-      } else if (e.key === "s" || e.key === "S") {
-        const targetBlock = visibleOpenBlocks[focusedIndex];
-        if (!targetBlock) return;
-        e.preventDefault();
-        handleToggleStar(targetBlock.id);
-      } else if (e.key === "x" || e.key === "X") {
-        const targetBlock = visibleOpenBlocks[focusedIndex];
-        if (!targetBlock || !isActionableBlock(targetBlock, screen.actionableOverrides)) return;
-        e.preventDefault();
-        handleToggleSelectItem(targetBlock.id);
-      } else if (/^[1-9]$/.test(e.key)) {
-        const targetBlock = visibleOpenBlocks[focusedIndex];
-        if (!targetBlock || targetBlock.kind !== "choice" || readOnly) return;
-        const optIdx = Number(e.key) - 1;
-        const opt = targetBlock.options[optIdx];
-        if (opt) {
-          e.preventDefault();
-          handleSelectChoice(targetBlock, opt.value);
-        }
-      }
-    };
-
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [
-    visibleOpenBlocks,
-    screen.actionableOverrides,
-    focusedIndex,
-    readOnly,
-    screen.mode,
-    decisions,
-    checklists,
-    comments,
-    note,
-    submitting,
-    selectedItems,
-    starredItems,
-  ]);
+    const listener = (e: KeyboardEvent) => keyDownHandlerRef.current(e);
+    window.addEventListener("keydown", listener);
+    return () => window.removeEventListener("keydown", listener);
+  }, []);
 
   const choiceBlocks = useMemo(
     () => blocks.filter((b): b is ChoiceBlock => b.kind === "choice"),
@@ -1599,6 +1625,11 @@ export function ScreenView({
                   <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/12 px-2 py-0.5 font-sans text-[10.5px] font-medium text-emerald-700 dark:text-emerald-300">
                     <span className="size-1.5 rounded-full bg-emerald-500 animate-pulse shadow-[0_0_6px_rgba(16,185,129,0.8)]" />
                     Agent waiting
+                  </span>
+                ) : isWithinWaiterGrace ? (
+                  <span className="inline-flex items-center gap-1.5 rounded-full border border-sky-500/25 bg-sky-500/8 px-2 py-0.5 font-sans text-[10.5px] font-medium text-sky-700/85 dark:text-sky-300/85">
+                    <span className="size-1.5 rounded-full bg-sky-500 animate-pulse" />
+                    Connecting…
                   </span>
                 ) : (
                   <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/25 bg-amber-500/8 px-2 py-0.5 font-sans text-[10.5px] font-medium text-amber-700/85 dark:text-amber-300/85">
@@ -2582,27 +2613,29 @@ export function ScreenView({
                         Boolean(block.file) ||
                         Boolean(block.details && (expandedCards[block.id] ?? true))) && (
                         <div className="mt-2.5">
-                          {renderBlockBody({
-                            block,
-                            theme,
-                            readOnly,
-                            decisions,
-                            checklists,
-                            comments,
-                            expandedCards,
-                            expandedDiffs,
-                            onToggleDiff: (diffId) =>
-                              setExpandedDiffs((prev) => ({ ...prev, [diffId]: !prev[diffId] })),
-                            copiedRef,
-                            onSelectChoice: handleSelectChoice,
-                            onToggleChecklist: handleToggleChecklist,
-                            onExecuteChecklistItem: (clBlock, subItem) =>
-                              void handleExecuteItems([clBlock.id], `${clBlock.id}:${subItem.id}`, {
-                                [clBlock.id]: [subItem.id],
-                              }),
-                            onCommentChange: handleCommentChange,
-                            onCopyFileRef: handleCopyFileRef,
-                          })}
+                          <BlockErrorBoundary blockId={block.id}>
+                            {renderBlockBody({
+                              block,
+                              theme,
+                              readOnly,
+                              decisions,
+                              checklists,
+                              comments,
+                              expandedCards,
+                              expandedDiffs,
+                              onToggleDiff: (diffId) =>
+                                setExpandedDiffs((prev) => ({ ...prev, [diffId]: !prev[diffId] })),
+                              copiedRef,
+                              onSelectChoice: handleSelectChoice,
+                              onToggleChecklist: handleToggleChecklist,
+                              onExecuteChecklistItem: (clBlock, subItem) =>
+                                void handleExecuteItems([clBlock.id], `${clBlock.id}:${subItem.id}`, {
+                                  [clBlock.id]: [subItem.id],
+                                }),
+                              onCommentChange: handleCommentChange,
+                              onCopyFileRef: handleCopyFileRef,
+                            })}
+                          </BlockErrorBoundary>
                         </div>
                       )}
 
@@ -3152,7 +3185,8 @@ function renderBlockBody(args: RenderBlockBodyArgs) {
       return <FlowBlockView block={block} theme={theme} />;
     case "diff": {
       const isExpanded = Boolean(expandedDiffs[block.id]);
-      const diffLines = block.diff.split("\n");
+      const rawDiffText = typeof block.diff === "string" ? block.diff : "";
+      const diffLines = rawDiffText.split("\n");
       let added = 0;
       let removed = 0;
       for (const line of diffLines) {

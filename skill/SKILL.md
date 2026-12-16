@@ -1,10 +1,10 @@
 ---
 name: maistro
-version: 1.0.0
+version: 1.1.0
 description: mAIstro — persistent, zero-token WebSocket agent orchestration inbox and SQLite decision ledger (CLI: `maistro`) for interactive decisions, architecture reviews, audits, plans, flow diagrams, inline Q&A, and code diffs. Use instead of writing long Markdown responses/artifacts or multi-part terminal questions whenever presenting structured findings or asking the user to make design/plan decisions.
 ---
 
-# `mAIstro` (v1.0.0)
+# `mAIstro` (v1.1.0)
 
 `mAIstro` (`maistro`) is a persistent local daemon (`http://127.0.0.1:4747`) with a workspace-scoped triage inbox (`/w/<workspace>/<screenId>`) and a durable SQLite decision ledger (`~/.local/state/maistro/palette.db`).
 
@@ -23,6 +23,12 @@ description: mAIstro — persistent, zero-token WebSocket agent orchestration in
   - Attach/unlink PR anytime (separate from artifacts): `maistro pr add <screenId> <prUrl> [--title "<label>"] [--block <itemId>] [--status open|draft|merged|closed]` / `maistro pr remove <screenId> <prIdOrUrl>`
 - **Optional screen priority:** Set `--priority p0|p1|p2|p3` on `ask`/`show`/`update` (or `"priority": "p1"` in the JSON spec). Explicit screen priority takes precedence over item priorities in Inbox sorting.
 - **Zero timeout, zero idle tokens:** `maistro ask` waits over a heartbeat WebSocket until the user submits or triggers execution, then prints `{ screenId, workspace, action?, selectedItems?, starredItems?, decisions, checklists, comments, note }` to stdout and exits `0`. `action` may be `"execute"`, `"execute_selected"`, `"research"`, `"review"`, or `"question"` (when `"question"`, post your answer back into the thread with `maistro reply <screenId> <itemId> --message-id <replyMessageId> "<answer>"`).
+
+## Opening screens
+
+- When presenting a decision or report for the user to view now, pass `--open` to `maistro ask` or `maistro show`, even if a tab is connected. The daemon runs macOS `open` with the screen’s native deep link when mAIstro is installed and falls back to HTTP when absent or `MAISTRO_BROWSER=1`. Open it only once.
+- For background progress and routine status changes, update the existing screen in place. If a new background screen is necessary, use `--silent` alone. Adding `--open` would still steal focus.
+- To reopen an existing screen on request, use `open "maistro://open?url=<percent-encoded-screen-URL>"` on macOS with the app installed. Encode the full HTTP URL with `encodeURIComponent`. Use the HTTP URL directly in browser mode or without the app. Respect `MAISTRO_NO_OPEN=1`.
 
 ## Reference Files (Read On Demand)
 
@@ -71,7 +77,7 @@ maistro export [--workspace <slug>]
 ## Minimal `ask` Example
 
 ```bash
-maistro ask --model "claude-sonnet-4-6" --effort "high" <<'EOF'
+maistro ask --open --model "claude-sonnet-4-6" --effort "high" <<'EOF'
 {
   "title": "Storage Strategy",
   "subtitle": "Pick an option or click 💬 Comment on any block.",
@@ -93,4 +99,4 @@ EOF
 
 ## Communication Rule with the User
 
-When pushing a screen to `maistro`, keep your terminal/chat reply to **1–4 short lines** (point to what is on mAIstro; never duplicate the Markdown content in chat).
+When presenting a screen, keep your reply to **1–4 short lines** and include a Markdown link to the exact HTTP screen URL as a browser fallback. Use the `url` from `show` JSON or the URL printed to stderr by `ask` before it waits. Preserve the returned port, workspace and screen ID. Avoid repeating the screen content in chat.

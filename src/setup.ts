@@ -1,8 +1,9 @@
-import { cpSync, existsSync, lstatSync, mkdirSync, symlinkSync, unlinkSync } from "node:fs";
+import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, symlinkSync, unlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline/promises";
-import { CONFIG_PATH, getStateDir, loadConfig, saveConfig } from "./config.ts";
+import pkg from "../package.json";
+import { CONFIG_PATH, getStateDir, inspectConfigFile, loadConfig, saveConfig } from "./config.ts";
 import { buildOpenUiArgs, findNativeAppPath } from "./open-ui.ts";
 
 interface DoctorCheck {
@@ -98,25 +99,42 @@ export async function runDoctor(opts: { port: number; launchdPlist: string; stri
       throw new Error("Unexpected daemon response");
     }
     daemonPid = data.pid;
+    const versionMatches = data.version === pkg.version;
+    const versionNote = versionMatches ? "" : `, CLI is v${pkg.version} — run maistro upgrade or maistro stop`;
     checks.push({
       name: "Daemon",
-      status: data.persisted ? "ok" : unhealthy,
-      detail: `v${data.version} on ${baseHttp} (pid ${daemonPid}, ${data.persisted ? "persistent" : "memory only"})`,
+      status: data.persisted && versionMatches ? "ok" : unhealthy,
+      detail: `v${data.version} on ${baseHttp} (pid ${daemonPid}, ${data.persisted ? "persistent" : "memory only"}${versionNote})`,
     });
   } catch (error) {
     checks.push({ name: "Daemon", status: unhealthy, detail: `${baseHttp} unavailable (${error}). Run maistro install` });
   }
 
   const installed = existsSync(opts.launchdPlist);
+  let plistBrokenArg: string | undefined;
+  if (installed) {
+    try {
+      const plistRaw = readFileSync(opts.launchdPlist, "utf8");
+      const argsBlock = plistRaw.match(/<key>ProgramArguments<\/key>\s*<array>([\s\S]*?)<\/array>/)?.[1] ?? "";
+      const progArgs = Array.from(argsBlock.matchAll(/<string>([^<]+)<\/string>/g)).map((m) => m[1]!.trim());
+      plistBrokenArg = progArgs.find((p) => p.startsWith("/") && !existsSync(p));
+    } catch {}
+  }
   const job = installed && process.platform === "darwin"
     ? Bun.spawnSync(["/bin/launchctl", "print", `gui/${process.getuid?.()}/dev.maistro.daemon`])
     : null;
   const pid = job?.stdout.toString().match(/^\s*pid = (\d+)/m)?.[1];
-  const managed = !!daemonPid && Number(pid) === daemonPid;
+  const managed = !!daemonPid && Number(pid) === daemonPid && !plistBrokenArg;
   checks.push({
     name: "LaunchAgent",
     status: managed ? "ok" : installed ? unhealthy : "warn",
-    detail: managed ? opts.launchdPlist : installed ? "Installed but not serving this port. Check launchctl or run maistro install" : "Not installed (ad hoc mode)",
+    detail: plistBrokenArg
+      ? `Missing path in plist (${plistBrokenArg}) — run maistro install to repair`
+      : managed
+        ? opts.launchdPlist
+        : installed
+          ? "Installed but not serving this port. Check launchctl or run maistro install"
+          : "Not installed (ad hoc mode)",
   });
 
   // 7. Native macOS App
@@ -136,12 +154,21 @@ export async function runDoctor(opts: { port: number; launchdPlist: string; stri
     detail: existsSync(dbPath) ? dbPath : `${dbPath} (will be created on first daemon start)`,
   });
 
+  const cfgStatus = inspectConfigFile();
   const cfg = loadConfig();
-  checks.push({
-    name: "Config",
-    status: "ok",
-    detail: `${existsSync(CONFIG_PATH) ? CONFIG_PATH : "defaults"} (userName="${cfg.userName}")`,
-  });
+  checks.push(
+    cfgStatus.valid
+      ? {
+          name: "Config",
+          status: "ok",
+          detail: `${cfgStatus.exists ? CONFIG_PATH : "defaults"} (userName="${cfg.userName}")`,
+        }
+      : {
+          name: "Config",
+          status: unhealthy,
+          detail: `Invalid JSON in ${CONFIG_PATH} (${cfgStatus.error}) — standaloneQA disabled until fixed`,
+        },
+  );
 
   // 9. Agent Skills & CLIs
   const skillPath = join(homedir(), ".agents", "skills", "maistro", "SKILL.md");
@@ -278,13 +305,14 @@ export async function runSetup(opts: {
   saveConfig({ userName, extraSkillDirs, port: opts.port });
   console.log(`  ✓ Saved config -> ${CONFIG_PATH}`);
 
-  // 2. Ensure UI bundle exists
-  const uiIndex = join(opts.repoRoot, "dist", "ui", "index.html");
-  if (!existsSync(uiIndex)) {
-    console.log("  • Building UI bundle...");
-    const uiRes = Bun.spawnSync(["bun", "run", "build:ui"], { cwd: opts.repoRoot, stdout: "inherit", stderr: "inherit" });
-    if (uiRes.exitCode !== 0) throw new Error("UI build failed. Run bun run build:ui, then retry maistro setup.");
-  }
+  // 2. Build fresh UI bundle so setup / post-pull reruns never serve stale assets
+  console.log("  • Building UI bundle...");
+  const uiRes = Bun.spawnSync([process.execPath, "run", "build:ui"], {
+    cwd: opts.repoRoot,
+    stdout: "inherit",
+    stderr: "inherit",
+  });
+  if (uiRes.exitCode !== 0) throw new Error("UI build failed. Run bun run build:ui, then retry maistro setup.");
 
   // 3. Daemon LaunchAgent
   try {
@@ -320,14 +348,14 @@ export async function runSetup(opts: {
   }
 
   if (doCoreSkill) {
-    for (const dir of [".agents", ".claude", ".codex"]) {
+    for (const dir of [".agents", ".claude", ".codex", ".gemini"]) {
       if (dir === ".agents" || existsSync(join(homedir(), dir))) {
         addSkill(join(opts.repoRoot, "skill"), join(homedir(), dir, "skills", "maistro"), "symlink");
       }
     }
   }
 
-  // 6. Optional starter companion skills
+  // 6. Optional starter companion skills (copy into ~/.agents/skills, symlink into detected harness skill dirs)
   if (doStarterSkills) {
     const starterRoot = join(opts.repoRoot, "starter-skills");
     const starters: Array<{ name: string; enabled: boolean }> = [
@@ -337,8 +365,13 @@ export async function runSetup(opts: {
     for (const s of starters) {
       if (!s.enabled) continue;
       const src = join(starterRoot, s.name);
-      const dst = join(homedir(), ".agents", "skills", s.name);
-      addSkill(src, dst, "copy");
+      const canonicalDst = join(homedir(), ".agents", "skills", s.name);
+      addSkill(src, canonicalDst, "copy");
+      for (const dir of [".claude", ".codex", ".gemini"]) {
+        if (existsSync(join(homedir(), dir))) {
+          addSkill(canonicalDst, join(homedir(), dir, "skills", s.name), "symlink");
+        }
+      }
     }
   }
 

@@ -14,6 +14,37 @@ interface FlowBlockProps {
 
 let lastMermaidTheme: string | null = null;
 
+export function ensureMermaidInitialized(
+  mermaid: { initialize: (cfg: Record<string, unknown>) => void },
+  theme: "dark" | "light",
+): void {
+  if (lastMermaidTheme === theme) return;
+  lastMermaidTheme = theme;
+  mermaid.initialize({
+    startOnLoad: false,
+    securityLevel: "strict",
+    theme: theme === "dark" ? "dark" : "default",
+    themeVariables:
+      theme === "dark"
+        ? {
+            background: "#0c0e14",
+            primaryColor: "#1e2230",
+            primaryTextColor: "#eef2f6",
+            primaryBorderColor: "#6366f1",
+            lineColor: "#64748b",
+            secondaryColor: "#171b26",
+            tertiaryColor: "#12151e",
+          }
+        : {
+            background: "#f8fafc",
+            primaryColor: "#eef2ff",
+            primaryTextColor: "#0f172a",
+            primaryBorderColor: "#4f46e5",
+            lineColor: "#64748b",
+          },
+  });
+}
+
 export function FlowBlockView({ block, theme }: FlowBlockProps) {
   const uid = useId().replace(/[^a-zA-Z0-9_-]/g, "");
   const [svg, setSvg] = useState<string | null>(null);
@@ -34,32 +65,7 @@ export function FlowBlockView({ block, theme }: FlowBlockProps) {
       .then(async (mod) => {
         if (cancelled) return;
         const mermaid = mod.default;
-        if (lastMermaidTheme !== theme) {
-          lastMermaidTheme = theme;
-          mermaid.initialize({
-            startOnLoad: false,
-            securityLevel: "strict",
-            theme: theme === "dark" ? "dark" : "default",
-            themeVariables:
-              theme === "dark"
-                ? {
-                    background: "#0c0e14",
-                    primaryColor: "#1e2230",
-                    primaryTextColor: "#eef2f6",
-                    primaryBorderColor: "#6366f1",
-                    lineColor: "#64748b",
-                    secondaryColor: "#171b26",
-                    tertiaryColor: "#12151e",
-                  }
-                : {
-                    background: "#f8fafc",
-                    primaryColor: "#eef2ff",
-                    primaryTextColor: "#0f172a",
-                    primaryBorderColor: "#4f46e5",
-                    lineColor: "#64748b",
-                  },
-          });
-        }
+        ensureMermaidInitialized(mermaid, theme);
 
         const renderId = `mmd_${uid}_${theme}_${Date.now().toString(36)}`;
         const res = await mermaid.render(renderId, src);

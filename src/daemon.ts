@@ -26,9 +26,27 @@ import {
   type ThreadMessage,
 } from "./types.ts";
 
-export const PALETTE_VERSION = "1.1.0";
+import pkg from "../package.json";
+
+export const PALETTE_VERSION = pkg.version;
 export const DEFAULT_PORT = getDefaultPort();
 const STARTED_AT = Date.now();
+
+// Cap canonical daemon.log on boot (>5 MB -> retain last 1 MB) so launchd append never grows unbounded.
+if (process.env.MAISTRO_DB_FILE !== "none") {
+  try {
+    const logPath = join(getStateDir(), "daemon.log");
+    if (existsSync(logPath)) {
+      const st = statSync(logPath);
+      const MAX_LOG_BYTES = 5 * 1024 * 1024;
+      const KEEP_LOG_BYTES = 1 * 1024 * 1024;
+      if (st.size > MAX_LOG_BYTES) {
+        const tailBuf = readFileSync(logPath).subarray(st.size - KEEP_LOG_BYTES);
+        writeFileSync(logPath, tailBuf);
+      }
+    }
+  } catch {}
+}
 const ATTACHMENTS_DIR =
   process.env.MAISTRO_DB_FILE !== "none"
     ? join(getStateDir(), "attachments")
@@ -302,6 +320,7 @@ function spawnQuiet(cmd: string[]) {
 let pendingBrowserChime: { screenId: string; workspace: string; mode: "ask" | "show"; at: number } | null = null;
 
 function notifyMac(record: ScreenRecord, url: string, playFallbackAudio: boolean) {
+  if (process.env.MAISTRO_NO_OPEN === "1") return;
   const title =
     record.mode === "ask"
       ? `⚡ mAIstro · ${record.workspace}`
@@ -377,6 +396,33 @@ function getActiveWaiterIds(): Set<string> {
     if (set.size > 0) active.add(id);
   }
   return active;
+}
+
+function isTerminalForWaiter(screen: Pick<ScreenRecord, "status" | "archivedAt">): boolean {
+  return Boolean(
+    screen.archivedAt ||
+      screen.status === "dismissed" ||
+      screen.status === "superseded" ||
+      screen.status === "done",
+  );
+}
+
+function closeWaitersForScreen(screenId: string, reasonStatus: string): void {
+  const waiters = cliWaiters.get(screenId);
+  if (!waiters || waiters.size === 0) return;
+  cliWaiters.delete(screenId);
+  const out = JSON.stringify({ type: "closed", screenId, status: reasonStatus });
+  for (const cliWs of waiters) {
+    try {
+      cliWs.send(out);
+      cliWs.close();
+    } catch {}
+  }
+}
+
+function closeWaitersIfTerminal(screen: ScreenRecord | null | undefined): void {
+  if (!screen || !isTerminalForWaiter(screen)) return;
+  closeWaitersForScreen(screen.id, screen.archivedAt ? "archived" : screen.status);
 }
 
 function mergeProvenance(
@@ -529,6 +575,7 @@ function computeUiBuildHash(): string {
 let currentUiBuildHash = computeUiBuildHash();
 let cachedLiveAgents: LiveAgentSession[] = [];
 let cachedCmuxWorkspaceNames = new Map<string, string>();
+let cachedCmuxTerminalSurfaceIds = new Set<string>();
 let lastLiveAgentsSig = "";
 const synthesizedAgentFirstSeen = new Map<string, number>();
 
@@ -756,6 +803,7 @@ async function readCmuxLiveAgents(): Promise<LiveAgentSession[]> {
       (a, b) => (b.selected ? 1 : 0) - (a.selected ? 1 : 0) || b.updatedAt - a.updatedAt,
     );
     cachedCmuxWorkspaceNames = nextNameMap;
+    cachedCmuxTerminalSurfaceIds = new Set(terminalSurfaces.map((s) => s.surfaceId));
     cachedLiveAgents = nextList;
     return nextList;
   } catch {
@@ -897,8 +945,13 @@ function serveStaticAsset(pathname: string): Response | null {
 
   try {
     if (existsSync(candidate) && statSync(candidate).isFile()) {
+      const isHashedImmutable = /^(app|chunk|asset)\.[a-z0-9]{6,}\./i.test(basename(candidate));
       return new Response(Bun.file(candidate), {
-        headers: { "Cache-Control": "no-store" },
+        headers: {
+          "Cache-Control": isHashedImmutable
+            ? "public, max-age=31536000, immutable"
+            : "no-store",
+        },
       });
     }
   } catch {}
@@ -926,6 +979,9 @@ function parseLimitParam(raw: string | null): number | undefined {
   const n = Number(raw);
   return Number.isFinite(n) && n > 0 ? Math.floor(n) : undefined;
 }
+
+const SKILLS_CACHE_TTL_MS = 20_000;
+let cachedSkillsIndex: { key: string; expiresAt: number; items: Array<{ name: string; description: string; source: string }> } | null = null;
 
 let server: ReturnType<typeof Bun.serve<WsData>>;
 try {
@@ -1003,56 +1059,71 @@ try {
         }
 
         const cfg = loadConfig();
-        const scanDirs: Array<{ dir: string; source: string }> = [
-          { dir: join(home, ".agents", "skills"), source: "agents" },
-          { dir: join(home, ".claude", "skills"), source: "claude" },
-          { dir: join(home, ".codex", "skills"), source: "codex" },
-        ];
-        if (repoPath) {
-          scanDirs.unshift({ dir: join(repoPath, ".agents", "skills"), source: "project" });
-        }
-        for (const extra of cfg.extraSkillDirs) {
-          const resolvedExtra = resolve(extra.replace(/^~(?=$|\/)/, home));
-          if (!existsSync(resolvedExtra)) continue;
-          if (resolvedExtra.endsWith("/plugins")) {
+        const cacheKey = `${repoPath || ""}|${cfg.extraSkillDirs.join(",")}`;
+        let allSkills: SkillMeta[];
+
+        if (cachedSkillsIndex && cachedSkillsIndex.key === cacheKey && cachedSkillsIndex.expiresAt > Date.now()) {
+          allSkills = cachedSkillsIndex.items;
+        } else {
+          const scanDirs: Array<{ dir: string; source: string }> = [
+            { dir: join(home, ".agents", "skills"), source: "agents" },
+            { dir: join(home, ".claude", "skills"), source: "claude" },
+            { dir: join(home, ".codex", "skills"), source: "codex" },
+            { dir: join(home, ".gemini", "skills"), source: "gemini" },
+          ];
+          if (repoPath) {
+            scanDirs.unshift({ dir: join(repoPath, ".agents", "skills"), source: "project" });
+          }
+          for (const extra of cfg.extraSkillDirs) {
+            const resolvedExtra = resolve(extra.replace(/^~(?=$|\/)/, home));
+            if (!existsSync(resolvedExtra)) continue;
+            if (resolvedExtra.endsWith("/plugins")) {
+              try {
+                for (const entry of readdirSync(resolvedExtra, { withFileTypes: true })) {
+                  if (!entry.isDirectory()) continue;
+                  const skillsDir = join(resolvedExtra, entry.name, "skills");
+                  if (existsSync(skillsDir)) {
+                    scanDirs.push({ dir: skillsDir, source: entry.name });
+                  }
+                }
+              } catch {}
+            } else {
+              scanDirs.push({ dir: resolvedExtra, source: basename(resolvedExtra) || "extra" });
+            }
+          }
+
+          const skillsMap = new Map<string, SkillMeta>();
+          for (const { dir, source } of scanDirs) {
+            if (!existsSync(dir)) continue;
             try {
-              for (const entry of readdirSync(resolvedExtra, { withFileTypes: true })) {
-                if (!entry.isDirectory()) continue;
-                const skillsDir = join(resolvedExtra, entry.name, "skills");
-                if (existsSync(skillsDir)) {
-                  scanDirs.push({ dir: skillsDir, source: entry.name });
+              for (const entry of readdirSync(dir, { withFileTypes: true })) {
+                if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
+                const skillFile = join(dir, entry.name, "SKILL.md");
+                if (!existsSync(skillFile)) continue;
+                const raw = readFileSync(skillFile, "utf8").slice(0, 1200);
+                const fmMatch = raw.match(/^---\s*\n([\s\S]*?)\n---/);
+                let name = entry.name;
+                let description = "";
+                if (fmMatch?.[1]) {
+                  const nMatch = fmMatch[1].match(/^name:\s*(.+)$/m);
+                  if (nMatch?.[1]) name = nMatch[1].trim().replace(/^["']|["']$/g, "");
+                  const dMatch = fmMatch[1].match(/^description:\s*(.+)$/m);
+                  if (dMatch?.[1]) description = dMatch[1].trim().replace(/^["']|["']$/g, "");
+                }
+                if (!skillsMap.has(name)) {
+                  skillsMap.set(name, { name, description, source });
                 }
               }
             } catch {}
-          } else {
-            scanDirs.push({ dir: resolvedExtra, source: basename(resolvedExtra) || "extra" });
           }
+          allSkills = Array.from(skillsMap.values());
+          cachedSkillsIndex = {
+            key: cacheKey,
+            expiresAt: Date.now() + SKILLS_CACHE_TTL_MS,
+            items: allSkills,
+          };
         }
-
-        const skillsMap = new Map<string, SkillMeta>();
-        for (const { dir, source } of scanDirs) {
-          if (!existsSync(dir)) continue;
-          try {
-            for (const entry of readdirSync(dir, { withFileTypes: true })) {
-              if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
-              const skillFile = join(dir, entry.name, "SKILL.md");
-              if (!existsSync(skillFile)) continue;
-              const raw = readFileSync(skillFile, "utf8").slice(0, 1200);
-              const fmMatch = raw.match(/^---\s*\n([\s\S]*?)\n---/);
-              let name = entry.name;
-              let description = "";
-              if (fmMatch?.[1]) {
-                const nMatch = fmMatch[1].match(/^name:\s*(.+)$/m);
-                if (nMatch?.[1]) name = nMatch[1].trim().replace(/^["']|["']$/g, "");
-                const dMatch = fmMatch[1].match(/^description:\s*(.+)$/m);
-                if (dMatch?.[1]) description = dMatch[1].trim().replace(/^["']|["']$/g, "");
-              }
-              if (!skillsMap.has(name)) {
-                skillsMap.set(name, { name, description, source });
-              }
-            }
-          } catch {}
-        }
+        const skillsMap = new Map<string, SkillMeta>(allSkills.map((s) => [s.name, s]));
 
         const stopWords = new Set([
           "the", "and", "for", "with", "that", "this", "from", "into", "your", "have",
@@ -1199,6 +1270,7 @@ try {
         try {
           mkdirSync(join(skillDir, "references"), { recursive: true });
           writeFileSync(skillPath, skillContent, "utf8");
+          cachedSkillsIndex = null;
         } catch (err) {
           return Response.json(
             { ok: false, error: err instanceof Error ? err.message : "Failed to write SKILL.md" },
@@ -1490,12 +1562,13 @@ try {
 
         broadcastState(record.id, record.workspace, body.silent ? undefined : record.mode);
 
-        // Only open a new window/tab if mAIstro is not already open in any client.
-        if (!anyBrowserOpen && (!body.silent || body.open)) {
+        // Honor explicit --open even when mAIstro.app's WebView is hidden in the background (Cmd+W);
+        // otherwise only auto-open when no UI client is connected and MAISTRO_NO_OPEN is not set.
+        if (process.env.MAISTRO_NO_OPEN !== "1" && (body.open || (!anyBrowserOpen && !body.silent))) {
           spawnQuiet(["/usr/bin/open", ...buildOpenUiArgs(pageUrl)]);
         }
 
-        if (!body.silent) {
+        if (!body.silent && process.env.MAISTRO_NO_OPEN !== "1") {
           notifyMac(record, pageUrl, false);
           setTimeout(() => {
             if (pendingBrowserChime?.screenId === record.id && store.getSoundEnabled()) {
@@ -1534,6 +1607,7 @@ try {
           return Response.json({ ok: false, error: "Expected { ids: string[], patch: object }" }, { status: 400 });
         }
         const records = store.bulkUpdateScreens(body.ids, body.patch);
+        for (const r of records) closeWaitersIfTerminal(r);
         broadcastState();
         return Response.json({ ok: true, updated: records.length, screens: records.map(attachWaiterStatus) });
       }
@@ -1554,6 +1628,7 @@ try {
             : 15_000;
         const workspace = typeof body?.workspace === "string" ? body.workspace : undefined;
         const ids = store.pruneStalePending(getActiveWaiterIds(), { minAgeMs, workspace });
+        for (const prunedId of ids) closeWaitersForScreen(prunedId, "dismissed");
         if (ids.length > 0) broadcastState();
         return Response.json({ ok: true, pruned: ids.length, ids });
       }
@@ -1767,8 +1842,9 @@ try {
           }
           const MAX_PREVIEW_BYTES = 512 * 1024;
           const truncated = st.size > MAX_PREVIEW_BYTES;
-          const buf = readFileSync(expanded);
-          const slice = truncated ? buf.subarray(0, MAX_PREVIEW_BYTES) : buf;
+          const sliceLen = Math.min(st.size, MAX_PREVIEW_BYTES);
+          const ab = sliceLen > 0 ? await Bun.file(expanded).slice(0, sliceLen).arrayBuffer() : new ArrayBuffer(0);
+          const slice = Buffer.from(ab);
           // Quick binary check (NUL byte in first 8KB)
           const probe = slice.subarray(0, Math.min(slice.length, 8192));
           if (probe.includes(0)) {
@@ -2401,8 +2477,27 @@ try {
 
         const cmuxBin = getCmuxBin();
         if (body.dispatchCmux !== false && cmuxTarget && cmuxBin) {
+          let effectiveHarness = harness;
+          if (!supportsCmuxHookWake(effectiveHarness) && cmuxSurfaceId) {
+            const liveAgents = await pollCmuxLiveAgents();
+            const liveOnSurface = liveAgents.find((a) => a.surfaceId === cmuxSurfaceId);
+            if (liveOnSurface) {
+              effectiveHarness = liveOnSurface.agent || effectiveHarness;
+            } else if (cachedCmuxTerminalSurfaceIds.has(cmuxSurfaceId)) {
+              markItemsState("queued", "queued");
+              broadcastState();
+              return Response.json({
+                ok: true,
+                dispatched: "queued",
+                target: cmuxTarget,
+                prompt,
+                warning: "Agent is no longer running in that cmux pane — queued & copied prompt instead of pasting into shell.",
+              });
+            }
+          }
+
           const res = dispatchToCmux(cmuxBin, {
-            harness,
+            harness: effectiveHarness,
             target: cmuxTarget,
             workspaceId: cmuxWorkspaceId,
             surfaceId: cmuxSurfaceId,
@@ -2449,6 +2544,7 @@ try {
         if (!updated) {
           return Response.json({ ok: false, error: "Screen not found" }, { status: 404 });
         }
+        closeWaitersIfTerminal(updated);
         broadcastState();
         return Response.json({ ok: true, screen: updated });
       }
@@ -2478,6 +2574,7 @@ try {
         if (!updated) {
           return Response.json({ ok: false, error: "Screen not found" }, { status: 404 });
         }
+        closeWaitersIfTerminal(updated);
         const stateVals = patch.itemStates
           ? Object.values(patch.itemStates).filter((v): v is NonNullable<typeof v> => Boolean(v))
           : [];
@@ -2750,6 +2847,17 @@ try {
             ws.close();
             return;
           }
+          if (existing && isTerminalForWaiter(existing)) {
+            ws.send(
+              JSON.stringify({
+                type: "closed",
+                screenId: existing.id,
+                status: existing.archivedAt ? "archived" : existing.status,
+              }),
+            );
+            ws.close();
+            return;
+          }
           let set = cliWaiters.get(ws.data.screenId);
           if (!set) {
             set = new Set();
@@ -2796,7 +2904,10 @@ try {
 
         if (msg.type === "archive" && msg.screenId) {
           const updated = store.setArchived(msg.screenId, true);
-          if (updated) broadcastState();
+          if (updated) {
+            closeWaitersIfTerminal(updated);
+            broadcastState();
+          }
           return;
         }
 
@@ -2808,12 +2919,16 @@ try {
 
         if (msg.type === "update_screen" && msg.screenId && msg.patch && typeof msg.patch === "object") {
           const updated = store.updateScreen(msg.screenId, msg.patch);
-          if (updated) broadcastState();
+          if (updated) {
+            closeWaitersIfTerminal(updated);
+            broadcastState();
+          }
           return;
         }
 
         if (msg.type === "bulk_update" && Array.isArray(msg.ids) && msg.patch && typeof msg.patch === "object") {
           const updated = store.bulkUpdateScreens(msg.ids, msg.patch);
+          for (const r of updated) closeWaitersIfTerminal(r);
           if (updated.length > 0) broadcastState();
           return;
         }
@@ -2823,6 +2938,7 @@ try {
             minAgeMs: typeof msg.minAgeMs === "number" ? msg.minAgeMs : undefined,
             workspace: typeof msg.workspace === "string" ? msg.workspace : undefined,
           });
+          for (const prunedId of ids) closeWaitersForScreen(prunedId, "dismissed");
           if (ids.length > 0) broadcastState();
           return;
         }

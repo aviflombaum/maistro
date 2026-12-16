@@ -261,7 +261,10 @@ export function ScreenList({
   );
 
   const stalePendingCount = useMemo(
-    () => screens.filter((s) => s.status === "pending" && !s.hasWaiter && !s.archivedAt).length,
+    () =>
+      screens.filter(
+        (s) => s.status === "pending" && !s.hasWaiter && !s.archivedAt && Date.now() - s.createdAt >= 3000,
+      ).length,
     [screens],
   );
 
@@ -269,7 +272,7 @@ export function ScreenList({
     if (pruning || stalePendingCount === 0) return;
     setPruning(true);
     try {
-      await pruneStale(activeWorkspace, 0);
+      await pruneStale(activeWorkspace, 3000);
     } finally {
       setPruning(false);
     }
@@ -896,7 +899,8 @@ export function ScreenList({
             const tags = screen.tags ?? [];
             const model = getScreenModel(screen);
             const isPendingLive = screen.status === "pending" && screen.hasWaiter === true;
-            const isPendingDisconnected = screen.status === "pending" && !screen.hasWaiter;
+            const isPendingDisconnected =
+              screen.status === "pending" && !screen.hasWaiter && Date.now() - screen.createdAt >= 3000;
 
             return (
               <div

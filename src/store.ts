@@ -646,6 +646,7 @@ export class PaletteStore {
       );
 
       CREATE INDEX IF NOT EXISTS idx_screens_workspace_created ON screens(workspace, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_screens_workspace_triage ON screens(workspace, archived_at, status, delivered_at);
       CREATE INDEX IF NOT EXISTS idx_screens_status ON screens(status);
       CREATE INDEX IF NOT EXISTS idx_decisions_workspace_created ON decisions(workspace, created_at DESC);
       CREATE INDEX IF NOT EXISTS idx_decisions_screen_id ON decisions(screen_id);
@@ -711,7 +712,12 @@ export class PaletteStore {
     if (!cols.has("prs_json")) {
       this.db.run("ALTER TABLE screens ADD COLUMN prs_json TEXT NOT NULL DEFAULT '[]';");
     }
-    this.db.run("UPDATE screens SET updated_at = created_at WHERE updated_at = 0;");
+    const userVersion =
+      this.db.query<{ user_version: number }, []>("PRAGMA user_version").get()?.user_version ?? 0;
+    if (userVersion < 1) {
+      this.db.run("UPDATE screens SET updated_at = created_at WHERE updated_at = 0;");
+      this.db.run("PRAGMA user_version = 1;");
+    }
     this.db.run("CREATE INDEX IF NOT EXISTS idx_screens_created ON screens(created_at)");
     this.db.run("CREATE INDEX IF NOT EXISTS idx_screens_updated ON screens(updated_at)");
   }
@@ -1068,13 +1074,36 @@ export class PaletteStore {
     if (!existing) return null;
 
     const now = Date.now();
+    const prevComments = { ...(existing.response?.comments ?? {}) };
+    if (response.action === "execute_selected" && Array.isArray(response.selectedItems) && response.selectedItems.length > 0) {
+      const selectedSet = new Set(response.selectedItems);
+      for (const key of Object.keys(prevComments)) {
+        const baseId = key.split(":L")[0]!;
+        if (selectedSet.has(key) || selectedSet.has(baseId)) {
+          delete prevComments[key];
+        }
+      }
+    } else if (response.action === "execute" || response.action === "submit") {
+      for (const key of Object.keys(prevComments)) {
+        delete prevComments[key];
+      }
+    }
+    const mergedComments: Record<string, string> = { ...prevComments };
+    for (const [k, v] of Object.entries(response.comments ?? {})) {
+      if (typeof v === "string" && v.trim()) {
+        mergedComments[k] = v;
+      } else {
+        delete mergedComments[k];
+      }
+    }
+
     const merged: ScreenResponse = {
       action: response.action,
       selectedItems: response.selectedItems,
       starredItems: response.starredItems ?? existing.starredItems,
       decisions: { ...(existing.response?.decisions ?? {}), ...(response.decisions ?? {}) },
       checklists: { ...(existing.response?.checklists ?? {}), ...(response.checklists ?? {}) },
-      comments: { ...(existing.response?.comments ?? {}), ...(response.comments ?? {}) },
+      comments: mergedComments,
       note: response.note?.trim() ? response.note.trim() : (existing.response?.note ?? ""),
     };
 

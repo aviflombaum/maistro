@@ -29,6 +29,7 @@ if (tw.exitCode !== 0) {
 }
 
 // 2. Bundle React + shadcn UI with Bun.build (code-split so mermaid/shiki don't block initial paint)
+const nodeEnv = process.env.MAISTRO_UI_DEV === "1" ? "development" : "production";
 const build = await Bun.build({
   entrypoints: [join(ROOT, "ui", "app.tsx")],
   outdir: DIST,
@@ -36,6 +37,9 @@ const build = await Bun.build({
   format: "esm",
   splitting: true,
   minify: true,
+  define: {
+    "process.env.NODE_ENV": JSON.stringify(nodeEnv),
+  },
   naming: {
     entry: "app.[hash].js",
     chunk: "chunk.[hash].js",

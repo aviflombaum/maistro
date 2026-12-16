@@ -369,12 +369,27 @@ final class MaistroAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
         return resolveIncomingURL(from: url)
     }
 
+    private func matchesBaseOrigin(_ url: URL) -> Bool {
+        guard let host = url.host, allowedHosts.contains(host) else { return false }
+        let incomingPort = url.port ?? (url.scheme?.lowercased() == "https" ? 443 : 80)
+        let expectedPort = baseURL.port ?? (baseURL.scheme?.lowercased() == "https" ? 443 : 80)
+        return incomingPort == expectedPort
+    }
+
+    private func rewriteOntoBase(_ url: URL) -> URL {
+        var target = URLComponents(url: baseURL, resolvingAgainstBaseURL: false)
+        target?.path = url.path.isEmpty ? "/" : url.path
+        target?.query = url.query
+        target?.fragment = url.fragment
+        return target?.url ?? baseURL
+    }
+
     private func resolveIncomingURL(from url: URL) -> URL? {
         guard let scheme = url.scheme?.lowercased() else { return nil }
 
         if scheme == "http" || scheme == "https" {
             guard let host = url.host, allowedHosts.contains(host) else { return nil }
-            return url
+            return matchesBaseOrigin(url) ? url : rewriteOntoBase(url)
         }
 
         if scheme == "maistro" {
@@ -383,6 +398,10 @@ final class MaistroAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
                let inner = URL(string: encoded),
                let innerHost = inner.host,
                allowedHosts.contains(innerHost) {
+                // Ignore ephemeral test-daemon deep links targeting a different port so they never strand the live app
+                if !matchesBaseOrigin(inner) {
+                    return nil
+                }
                 return inner
             }
 
@@ -404,6 +423,23 @@ final class MaistroAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
     private func navigate(to url: URL) {
         retryTimer?.invalidate()
         retryTimer = nil
+
+        if !isShowingOfflinePage,
+           let current = webView?.url,
+           matchesBaseOrigin(current),
+           matchesBaseOrigin(url) {
+            lastTargetURL = url
+            var rel = url.path.isEmpty ? "/" : url.path
+            if let q = url.query, !q.isEmpty { rel += "?\(q)" }
+            if let f = url.fragment, !f.isEmpty { rel += "#\(f)" }
+            if let encoded = try? JSONEncoder().encode(rel),
+               let jsonLiteral = String(data: encoded, encoding: .utf8) {
+                let js = "if (window.location.pathname + window.location.search + window.location.hash !== \(jsonLiteral)) { window.history.pushState({}, '', \(jsonLiteral)); window.dispatchEvent(new PopStateEvent('popstate')); }"
+                webView.evaluateJavaScript(js, completionHandler: nil)
+                return
+            }
+        }
+
         isShowingOfflinePage = false
         lastTargetURL = url
         webView.load(URLRequest(url: url))
