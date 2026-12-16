@@ -32,14 +32,14 @@ if ! command -v git >/dev/null 2>&1; then
   fail "git is required. Install Xcode Command Line Tools with: xcode-select --install"
 fi
 
-# 3. cmux check (warn only — does not block install)
+# 3. cmux prerequisite check (required by `maistro doctor`, allow install now if installing cmux next)
 CMUX_BIN="/Applications/cmux.app/Contents/Resources/bin/cmux"
 if [[ -x "$CMUX_BIN" ]] || command -v cmux >/dev/null 2>&1; then
   ok "cmux detected"
 else
-  warn "cmux was not found at /Applications/cmux.app."
-  warn "mAIstro pairs with cmux for Live Agents discovery & prompt dispatch."
-  warn "Install cmux from https://cmux.dev (or continue now and install it later)."
+  warn "cmux prerequisite not found at /Applications/cmux.app."
+  warn "mAIstro is built for cmux (required by 'maistro doctor' for Live Agents & prompt dispatch)."
+  warn "Install cmux from https://cmux.dev before or right after completing setup."
 fi
 
 # 4. bun check (install if missing)

@@ -51,6 +51,7 @@ import type {
   ChoiceBlock,
   CompareBlock,
   ItemPriority,
+  LiveAgentSession,
   MetricsBlock,
   PaletteBlock,
   PrRef,
@@ -127,6 +128,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip.tsx";
 
 interface ScreenViewProps {
   screen: ScreenRecord;
+  liveWorkingAgent?: LiveAgentSession;
   workspaces: WorkspaceSummary[];
   theme: "dark" | "light";
   userName?: string;
@@ -229,6 +231,7 @@ class BlockErrorBoundary extends Component<
 
 export function ScreenView({
   screen,
+  liveWorkingAgent,
   workspaces,
   theme,
   userName = "You",
@@ -1637,6 +1640,13 @@ export function ScreenView({
                     Disconnected (stale)
                   </span>
                 )
+              )}
+
+              {liveWorkingAgent && (
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-sky-500/30 bg-sky-500/12 px-2 py-0.5 font-sans text-[10.5px] font-medium text-sky-700 dark:text-sky-300">
+                  <span className="size-1.5 rounded-full bg-sky-500 animate-pulse shadow-[0_0_6px_rgba(14,165,233,0.8)]" />
+                  {liveWorkingAgent.displayName || liveWorkingAgent.agent} working in cmux
+                </span>
               )}
 
               {/* Dir / Repo & Branch */}

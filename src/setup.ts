@@ -1,4 +1,4 @@
-import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, symlinkSync, unlinkSync } from "node:fs";
+import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline/promises";
@@ -35,6 +35,62 @@ function getClaudeBin(): string | null {
 
 function getCodexBin(): string | null {
   return whichBin("codex", ["/opt/homebrew/bin/codex", "/usr/local/bin/codex"]);
+}
+
+export const PROMPT_ROUTING_START = "<!-- maistro:start -->";
+export const PROMPT_ROUTING_END = "<!-- maistro:end -->";
+export const PROMPT_ROUTING_BLOCK = `${PROMPT_ROUTING_START}
+## UI & Decisions (\`maistro\`)
+Prefer \`maistro ask --open\` for architecture/product decisions, plans, audits, and multi-part questions instead of dumping long Markdown reports or multi-question walls in terminal chat. When starting approved work from chat, call \`maistro start <screenId>\` so **In Progress** stays accurate, and keep terminal replies concise (1–4 lines) with a fallback HTTP link to the screen.
+${PROMPT_ROUTING_END}`;
+
+export function getGlobalPromptTargets(home = homedir()): Array<{ harness: string; dir: string; file: string }> {
+  return [
+    { harness: "Claude Code", dir: join(home, ".claude"), file: join(home, ".claude", "CLAUDE.md") },
+    { harness: "Codex", dir: join(home, ".codex"), file: join(home, ".codex", "AGENTS.md") },
+    { harness: "Gemini / Antigravity", dir: join(home, ".gemini"), file: join(home, ".gemini", "GEMINI.md") },
+  ].filter((t) => existsSync(t.dir));
+}
+
+export function upsertPromptRoutingBlock(filePath: string): "updated" | "added" | "unchanged" {
+  mkdirSync(join(filePath, ".."), { recursive: true });
+  const existing = existsSync(filePath) ? readFileSync(filePath, "utf8") : "";
+  const blockRegex = new RegExp(
+    `${PROMPT_ROUTING_START.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}[\\s\\S]*?${PROMPT_ROUTING_END.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`,
+  );
+  if (blockRegex.test(existing)) {
+    const next = existing.replace(blockRegex, PROMPT_ROUTING_BLOCK);
+    if (next === existing) return "unchanged";
+    writeFileSync(filePath, next, "utf8");
+    return "updated";
+  }
+  const sep = existing.length === 0 ? "" : existing.endsWith("\n\n") ? "" : existing.endsWith("\n") ? "\n" : "\n\n";
+  writeFileSync(filePath, `${existing}${sep}${PROMPT_ROUTING_BLOCK}\n`, "utf8");
+  return "added";
+}
+
+export function removePromptRoutingBlocks(home = homedir()): number {
+  const candidates = [
+    join(home, ".claude", "CLAUDE.md"),
+    join(home, ".codex", "AGENTS.md"),
+    join(home, ".gemini", "GEMINI.md"),
+  ];
+  const blockRegex = new RegExp(
+    `\\n?${PROMPT_ROUTING_START.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}[\\s\\S]*?${PROMPT_ROUTING_END.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\n?`,
+    "g",
+  );
+  let removed = 0;
+  for (const filePath of candidates) {
+    if (!existsSync(filePath)) continue;
+    try {
+      const existing = readFileSync(filePath, "utf8");
+      if (!existing.includes(PROMPT_ROUTING_START)) continue;
+      const cleaned = existing.replace(blockRegex, "\n").replace(/\n{3,}/g, "\n\n").trimEnd();
+      writeFileSync(filePath, cleaned ? `${cleaned}\n` : "", "utf8");
+      removed++;
+    } catch {}
+  }
+  return removed;
 }
 
 export function installSkill(source: string, target: string, mode: "symlink" | "copy") {
@@ -210,6 +266,8 @@ export async function runSetup(opts: {
   dryRun?: boolean;
   noOpen?: boolean;
   noStarters?: boolean;
+  promptRouting?: boolean;
+  noPromptRouting?: boolean;
   installDaemon: () => Promise<void>;
   ensureDaemon: () => Promise<void>;
 }): Promise<void> {
@@ -234,6 +292,8 @@ export async function runSetup(opts: {
   let doNativeApp = hasSwiftc;
   let doCoreSkill = true;
   let doStarterSkills = !opts.noStarters && (hasClaude || hasCodex);
+  const promptTargets = getGlobalPromptTargets();
+  let doPromptRouting = Boolean(opts.promptRouting) && !opts.noPromptRouting && promptTargets.length > 0;
   let extraSkillDirs = [...currentCfg.extraSkillDirs];
   let doWelcomeScreen = !opts.noOpen;
 
@@ -257,6 +317,14 @@ export async function runSetup(opts: {
       const choice = await ask("Style (1 or 2)", "1");
       mode = choice === "2" ? "configure" : "omakase";
 
+      if (mode === "omakase" && promptTargets.length > 0 && !opts.noPromptRouting && opts.promptRouting === undefined) {
+        const labels = promptTargets.map((t) => t.file.replace(homedir(), "~")).join(", ");
+        doPromptRouting = await askYesNo(
+          `Add opt-in mAIstro routing snippet to global agent instructions (${labels})?`,
+          true,
+        );
+      }
+
       if (mode === "configure") {
         console.log("");
         userName = await ask("Display name", currentCfg.userName);
@@ -269,6 +337,13 @@ export async function runSetup(opts: {
           doStarterSkills = await askYesNo(
             `Install starter delegate skills (${[hasClaude && "delegate-claude", hasCodex && "delegate-codex"].filter(Boolean).join(", ")})?`,
             true
+          );
+        }
+        if (promptTargets.length > 0 && !opts.noPromptRouting) {
+          const labels = promptTargets.map((t) => t.file.replace(homedir(), "~")).join(", ");
+          doPromptRouting = await askYesNo(
+            `Add proactive mAIstro routing snippet to global prompts (${labels})?`,
+            true,
           );
         }
         const extraRaw = await ask(
@@ -293,6 +368,7 @@ export async function runSetup(opts: {
     doNativeApp ? "native app" : "browser",
     doCoreSkill && "core skill",
     doStarterSkills && "starter skills",
+    doPromptRouting && "prompt routing",
     doWelcomeScreen && "Welcome screen",
   ].filter(Boolean);
   console.log("  " + plan.join(" · "));
@@ -371,6 +447,18 @@ export async function runSetup(opts: {
         if (existsSync(join(homedir(), dir))) {
           addSkill(canonicalDst, join(homedir(), dir, "skills", s.name), "symlink");
         }
+      }
+    }
+  }
+
+  // 6b. Opt-in global agent prompt routing snippet (<!-- maistro:start --> ... <!-- maistro:end -->)
+  if (doPromptRouting && promptTargets.length > 0) {
+    for (const target of promptTargets) {
+      try {
+        const action = upsertPromptRoutingBlock(target.file);
+        console.log(`  ✓ Global prompt routing (${action}) -> ${target.file}`);
+      } catch (error) {
+        issues.push(`Failed updating ${target.file} (${error}).`);
       }
     }
   }

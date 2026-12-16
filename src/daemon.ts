@@ -786,7 +786,7 @@ async function readCmuxLiveAgents(): Promise<LiveAgentSession[]> {
         sessionId: matchingHist?.sessionId ?? `surface:${surf.surfaceId}`,
         agent: proc.agent,
         displayName: proc.displayName,
-        lifecycle: "running",
+        lifecycle: "attached",
         workspaceId: surf.workspaceId,
         workspaceName: surf.workspaceName,
         surfaceId: surf.surfaceId,
@@ -1562,10 +1562,16 @@ try {
 
         broadcastState(record.id, record.workspace, body.silent ? undefined : record.mode);
 
-        // Honor explicit --open even when mAIstro.app's WebView is hidden in the background (Cmd+W);
-        // otherwise only auto-open when no UI client is connected and MAISTRO_NO_OPEN is not set.
-        if (process.env.MAISTRO_NO_OPEN !== "1" && (body.open || (!anyBrowserOpen && !body.silent))) {
-          spawnQuiet(["/usr/bin/open", ...buildOpenUiArgs(pageUrl)]);
+        // Honor explicit --open even when mAIstro.app's WebView is hidden in the background (Cmd+W).
+        // Otherwise respect openBehavior ("ask" foregrounds ask & opens show in background via -g; "manual" skips auto-open).
+        const openBehavior = loadConfig().openBehavior;
+        if (process.env.MAISTRO_NO_OPEN !== "1") {
+          if (body.open) {
+            spawnQuiet(["/usr/bin/open", ...buildOpenUiArgs(pageUrl)]);
+          } else if (!anyBrowserOpen && !body.silent && openBehavior !== "manual") {
+            const openInBackground = mode === "show" && openBehavior === "ask";
+            spawnQuiet(["/usr/bin/open", ...buildOpenUiArgs(pageUrl, { background: openInBackground })]);
+          }
         }
 
         if (!body.silent && process.env.MAISTRO_NO_OPEN !== "1") {

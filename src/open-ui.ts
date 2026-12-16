@@ -24,20 +24,23 @@ export function findNativeAppPath(): string | null {
  * Wraps a local mAIstro HTTP URL into a maistro:// deep link so LaunchServices
  * focuses the running mAIstro.app window and navigates in-place.
  */
-export function toMaistroDeepLink(httpUrl: string): string {
-  return `maistro://open?url=${encodeURIComponent(httpUrl)}`;
+export function toMaistroDeepLink(httpUrl: string, opts?: { background?: boolean }): string {
+  const base = `maistro://open?url=${encodeURIComponent(httpUrl)}`;
+  return opts?.background ? `${base}&bg=1` : base;
 }
 
 /**
  * Builds the /usr/bin/open command args to open a mAIstro UI URL,
  * preferring the native mAIstro.app shell when installed.
+ * Pass `{ background: true }` (`open -g`) for passive `show` boards so they never steal keyboard focus.
  */
-export function buildOpenUiArgs(httpUrl: string): string[] {
+export function buildOpenUiArgs(httpUrl: string, opts?: { background?: boolean }): string[] {
+  const bgFlag = opts?.background ? ["-g"] : [];
   const appPath = findNativeAppPath();
   if (appPath) {
-    return ["-a", appPath, toMaistroDeepLink(httpUrl)];
+    return [...bgFlag, "-a", appPath, toMaistroDeepLink(httpUrl, opts)];
   }
-  return [httpUrl];
+  return [...bgFlag, httpUrl];
 }
 
 /**

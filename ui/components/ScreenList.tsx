@@ -24,6 +24,7 @@ import {
 import { useEffect, useMemo, useState } from "react";
 import type {
   ItemPriority,
+  LiveAgentSession,
   ScreenRecord,
   ScreenUpdatePatch,
   WorkspaceSummary,
@@ -90,6 +91,7 @@ interface ScreenListProps {
   isStaleView: boolean;
   isFinishedView?: boolean;
   screens: ScreenRecord[];
+  workingAgentsByScreen?: Map<string, LiveAgentSession>;
   onLoadOlder?: () => void;
   pageStatus: "idle" | "loading" | "error";
   workspaces: WorkspaceSummary[];
@@ -110,6 +112,7 @@ export function ScreenList({
   isStaleView,
   isFinishedView = false,
   screens,
+  workingAgentsByScreen,
   onLoadOlder,
   pageStatus,
   workspaces,
@@ -901,6 +904,7 @@ export function ScreenList({
             const isPendingLive = screen.status === "pending" && screen.hasWaiter === true;
             const isPendingDisconnected =
               screen.status === "pending" && !screen.hasWaiter && Date.now() - screen.createdAt >= 3000;
+            const liveWorking = workingAgentsByScreen?.get(screen.id);
 
             return (
               <div
@@ -972,6 +976,15 @@ export function ScreenList({
 
                   {/* Metadata row: priority, workspace, branch, model, tags */}
                   <div className="flex flex-wrap items-center gap-1">
+                    {liveWorking && (
+                      <span
+                        title={`${liveWorking.displayName || liveWorking.agent} actively working in cmux`}
+                        className="inline-flex items-center gap-1 rounded bg-sky-500/12 px-1.5 py-0.5 font-sans text-[10px] font-medium text-sky-700 dark:text-sky-300"
+                      >
+                        <span className="size-1.5 rounded-full bg-sky-500 animate-pulse" />
+                        Working
+                      </span>
+                    )}
                     {(() => {
                       const eff = getEffectiveScreenPriority(screen);
                       if (!eff) return null;

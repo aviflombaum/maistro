@@ -14,6 +14,7 @@ description: mAIstro — persistent, zero-token WebSocket agent orchestration in
 - **Always pass provenance:** Always pass `--model "<model>" --effort "<effort>"` (or set `"model"` / `"effort"` in the JSON spec) on `ask` and `show` so the user sees which model & effort created every inbox message. Git repo, branch, cwd, harness, and cmux context are auto-captured.
 - **Stages & completion reporting (REQUIRED):** Items and screens move through stages: **Inbox** (`pending` / `shown` / `answered`) → **Queued** (`queued`) → **In Progress** (`running`) → **To Review** (`review`) → **Waiting** (`waiting`, delegated/blocked) / **Filed** (`filed`, done for now / reference) / **Done** (`done`) (plus `failed`, `deferred`, `superseded`, `dismissed`, and orthogonal `archived`). **Whenever you finish executing a dispatched item or screen, ALWAYS report the completion stage back to mAIstro** so it does not stay stuck in `In Progress` (pass no `itemId`s to `maistro review <screenId>` or include every dispatched `itemId`, plus `maistro update <screenId> --status review` when transitioning the whole screen), and **ALWAYS attach deliverables additively via `--artifact <absPath>` / `maistro artifact add`** (never replacing earlier briefs/docs):
   - **PR links (first-class, additive — never replaces docs/briefs):** Whenever work opens a GitHub PR, attach it via `maistro pr add <screenId> <prUrl> [--title "<short title>"] [--status open|draft|merged|closed]` (or `--pr <prUrl>` on `review`/`done`/`update`). Sub-items inherit the screen-level PR automatically; pass `--block <itemId>` on `maistro pr add` when a specific task has its own PR (which supersedes the screen-level PR for that task).
+  - Starting work approved in terminal chat (so **In Progress** stays accurate even when not dispatched from the UI): `maistro start <screenId> [itemId...] [--note "<what you're working on>"]`
   - Ready for the user's review (default for code/plan/doc work): `maistro review <screenId> [itemId...] --note "<brief summary>" [--artifact <absPath>]`
   - Fully finished (no review needed): `maistro done <screenId> [itemId...] --note "<brief summary>" [--artifact <absPath>]`
   - Delegated / waiting on someone else: `maistro waiting <screenId> [--note "<who/what>"]`
@@ -50,7 +51,8 @@ maistro show [file|-] [--workspace <slug>] [--tag <label>] [--priority p0|p1|p2|
 # Validate a JSON spec locally before pushing (exits 0 if valid, 1 with issues JSON)
 maistro validate [file|-]
 
-# Report stage completion after executing dispatched items (ALWAYS call when done, with --artifact for created docs!)
+# Report stage start & completion (ALWAYS call start when coding from chat, and review/done when finished!)
+maistro start <screenId> [itemId...] [--note "<summary>"]
 maistro review <screenId> [itemId...] [--note "<summary>"] [--artifact <path>...]
 maistro done <screenId> [itemId...] [--note "<summary>"] [--artifact <path>...]
 maistro waiting <screenId...> [--note "<summary>"]

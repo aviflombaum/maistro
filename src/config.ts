@@ -2,11 +2,14 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
+export type OpenBehavior = "ask" | "always" | "manual";
+
 export interface MaistroConfig {
   userName?: string;
   extraSkillDirs?: string[];
   port?: number;
   standaloneQA?: boolean;
+  openBehavior?: OpenBehavior;
 }
 
 export interface ResolvedMaistroConfig {
@@ -14,6 +17,7 @@ export interface ResolvedMaistroConfig {
   extraSkillDirs: string[];
   port: number;
   standaloneQA: boolean;
+  openBehavior: OpenBehavior;
 }
 
 export const CONFIG_PATH = join(homedir(), ".config", "maistro", "config.json");
@@ -93,7 +97,11 @@ export function loadConfig(): ResolvedMaistroConfig {
       : 4747;
   // Fail closed on off-device standalone Q&A fallback if config.json exists but has a syntax error
   const standaloneQA = parseError ? false : raw.standaloneQA !== false;
-  return { userName, extraSkillDirs, port, standaloneQA };
+  const openBehavior: OpenBehavior =
+    raw.openBehavior === "always" || raw.openBehavior === "manual" || raw.openBehavior === "ask"
+      ? raw.openBehavior
+      : "ask";
+  return { userName, extraSkillDirs, port, standaloneQA, openBehavior };
 }
 
 export function saveConfig(patch: MaistroConfig): ResolvedMaistroConfig {

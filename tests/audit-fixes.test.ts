@@ -3,6 +3,8 @@ import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { buildOpenUiArgs, toMaistroDeepLink } from "../src/open-ui.ts";
+import { removePromptRoutingBlocks, upsertPromptRoutingBlock } from "../src/setup.ts";
 import { PaletteStore } from "../src/store.ts";
 import { validateSpec } from "../src/validate.ts";
 
@@ -28,8 +30,42 @@ function getFreePort(): Promise<number> {
 }
 
 describe("audit fixes (code, speed & DX)", () => {
-  test("maistro ask --help and show --help print usage and exit 0 without waiting on stdin", () => {
-    for (const sub of ["ask", "show", "pr"]) {
+  test("toMaistroDeepLink and buildOpenUiArgs pass background (-g & bg=1) flags for passive show screens", () => {
+    const fgLink = toMaistroDeepLink("http://127.0.0.1:4747/w/maistro/s_1");
+    expect(fgLink).not.toContain("bg=1");
+    const bgLink = toMaistroDeepLink("http://127.0.0.1:4747/w/maistro/s_1", { background: true });
+    expect(bgLink).toContain("&bg=1");
+    const bgArgs = buildOpenUiArgs("http://127.0.0.1:4747/w/maistro/s_1", { background: true });
+    expect(bgArgs[0]).toBe("-g");
+  });
+
+  test("upsertPromptRoutingBlock and removePromptRoutingBlocks manage global instruction markers idempotently", () => {
+    const tmpHome = mkdtempSync(join(tmpdir(), "maistro-prompt-routing-"));
+    try {
+      const claudeFile = join(tmpHome, ".claude", "CLAUDE.md");
+      writeFileSync(join(tmpHome, ".claude"), "", { flag: "wx" });
+    } catch {}
+    rmSync(join(tmpHome, ".claude"), { recursive: true, force: true });
+    try {
+      const claudeFile = join(tmpHome, ".claude", "CLAUDE.md");
+      expect(upsertPromptRoutingBlock(claudeFile)).toBe("added");
+      expect(upsertPromptRoutingBlock(claudeFile)).toBe("unchanged");
+      const content = readFileSync(claudeFile, "utf8");
+      expect(content).toContain("<!-- maistro:start -->");
+      expect(content).toContain("maistro start <screenId>");
+
+      writeFileSync(claudeFile, `# Existing Rules\n\nKeep clean.\n\n${content}`, "utf8");
+      expect(removePromptRoutingBlocks(tmpHome)).toBe(1);
+      const afterRemove = readFileSync(claudeFile, "utf8");
+      expect(afterRemove).toContain("# Existing Rules");
+      expect(afterRemove).not.toContain("<!-- maistro:start -->");
+    } finally {
+      rmSync(tmpHome, { recursive: true, force: true });
+    }
+  });
+
+  test("maistro ask --help, show --help, and start --help print usage and exit 0 without waiting on stdin", () => {
+    for (const sub of ["ask", "show", "start", "pr"]) {
       const res = Bun.spawnSync([process.execPath, CLI_PATH, sub, "--help"], {
         stdin: "ignore",
         stdout: "pipe",

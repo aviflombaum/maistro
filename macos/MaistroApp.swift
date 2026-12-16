@@ -1,4 +1,5 @@
 import Cocoa
+import ServiceManagement
 import WebKit
 
 /// Transparent native drag handle placed in the top traffic-light inset strip
@@ -22,8 +23,10 @@ final class MaistroAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
     private var statusItem: NSStatusItem?
     private var statusMenu: NSMenu!
     private var statusSummaryMenuItem: NSMenuItem!
+    private var launchAtLoginMenuItem: NSMenuItem?
     private var titleObservation: NSKeyValueObservation?
     private var pendingURL: URL?
+    private var pendingOpenInBackground = false
     private var lastTargetURL: URL
     private var retryTimer: Timer?
     private var isShowingOfflinePage = false
@@ -62,13 +65,24 @@ final class MaistroAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
 
     // MARK: - App Lifecycle
 
+    private func isLaunchedAsLoginItem() -> Bool {
+        guard let event = NSAppleEventManager.shared().currentAppleEvent else { return false }
+        guard event.eventID == kAEOpenApplication else { return false }
+        return event.paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue == keyAELaunchedAsLogInItem
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         buildMainMenu()
         buildStatusItem()
         buildWindow()
 
+        let startInBackground =
+            CommandLine.arguments.contains("--background") ||
+            isLaunchedAsLoginItem() ||
+            pendingOpenInBackground
+
         // Support passing a URL directly via CLI args (e.g. `open -a mAIstro --args http://127.0.0.1:4747/w/foo`)
-        for arg in CommandLine.arguments.dropFirst() {
+        for arg in CommandLine.arguments.dropFirst() where arg != "--background" {
             if let resolved = resolveIncomingURL(from: arg) {
                 pendingURL = resolved
                 break
@@ -77,10 +91,13 @@ final class MaistroAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
 
         let initialURL = pendingURL ?? baseURL
         pendingURL = nil
+        pendingOpenInBackground = false
         navigate(to: initialURL)
 
-        window.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        if !startInBackground {
+            window.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+        }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -89,15 +106,25 @@ final class MaistroAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
-        guard let first = urls.first, let target = resolveIncomingURL(from: first) else {
+        guard let first = urls.first else {
             showAndFocusWindow()
+            return
+        }
+        let isBackground = isBackgroundDeepLink(first)
+        guard let target = resolveIncomingURL(from: first) else {
+            if !isBackground {
+                showAndFocusWindow()
+            }
             return
         }
         if webView != nil {
             navigate(to: target)
-            showAndFocusWindow()
+            if !isBackground {
+                showAndFocusWindow()
+            }
         } else {
             pendingURL = target
+            pendingOpenInBackground = isBackground
         }
     }
 
@@ -148,11 +175,42 @@ final class MaistroAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
         menu.addItem(.separator())
         menu.addItem(withTitle: "Reload UI", action: #selector(reloadPage(_:)), keyEquivalent: "r")
         menu.addItem(withTitle: "Open in Default Browser", action: #selector(openInBrowser(_:)), keyEquivalent: "")
+        let loginItem = NSMenuItem(
+            title: "Launch at Login (Menu Bar)",
+            action: #selector(toggleLaunchAtLogin(_:)),
+            keyEquivalent: ""
+        )
+        loginItem.target = self
+        launchAtLoginMenuItem = loginItem
+        menu.addItem(loginItem)
         menu.addItem(.separator())
         menu.addItem(withTitle: "Quit mAIstro", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
 
         statusMenu = menu
+        refreshLaunchAtLoginMenuState()
         updateStatusItemBadge()
+    }
+
+    private func refreshLaunchAtLoginMenuState() {
+        let enabled = SMAppService.mainApp.status == .enabled
+        launchAtLoginMenuItem?.state = enabled ? .on : .off
+    }
+
+    @objc private func toggleLaunchAtLogin(_ sender: NSMenuItem) {
+        do {
+            if SMAppService.mainApp.status == .enabled {
+                try SMAppService.mainApp.unregister()
+            } else {
+                try SMAppService.mainApp.register()
+            }
+        } catch {
+            let alert = NSAlert()
+            alert.messageText = "Could not update Launch at Login"
+            alert.informativeText = error.localizedDescription
+            alert.alertStyle = .warning
+            alert.runModal()
+        }
+        refreshLaunchAtLoginMenuState()
     }
 
     @objc private func statusItemClicked(_ sender: NSStatusBarButton) {
@@ -162,6 +220,7 @@ final class MaistroAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
             || (event?.modifierFlags.contains(.option) == true)
 
         if isRightClick {
+            refreshLaunchAtLoginMenuState()
             if let item = statusItem {
                 item.menu = statusMenu
                 item.button?.performClick(nil)
@@ -363,6 +422,14 @@ final class MaistroAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
     }
 
     // MARK: - Navigation & Deep Linking
+
+    private func isBackgroundDeepLink(_ url: URL) -> Bool {
+        guard url.scheme?.lowercased() == "maistro",
+              let comps = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+            return false
+        }
+        return comps.queryItems?.contains(where: { $0.name == "bg" && ($0.value == "1" || $0.value == "true") }) == true
+    }
 
     private func resolveIncomingURL(from raw: String) -> URL? {
         guard let url = URL(string: raw) else { return nil }

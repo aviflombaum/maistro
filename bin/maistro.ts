@@ -5,11 +5,13 @@ import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import pkg from "../package.json";
+import { classifyBlocks } from "../src/blocks.ts";
 import {
   slugifyWorkspace,
   type ArtifactInput,
   type DecisionEntry,
   type ItemPriority,
+  type PaletteBlock,
   type PrInput,
   type PrStatus,
   type ScreenProvenance,
@@ -82,6 +84,8 @@ interface ParsedFlags {
   dryRun: boolean;
   noOpen: boolean;
   noStarters: boolean;
+  promptRouting?: boolean;
+  noPromptRouting: boolean;
   omakase: boolean;
   follow: boolean;
   purge: boolean;
@@ -114,6 +118,7 @@ function parseCliArgs(argv: string[]): ParsedCli {
     dryRun: false,
     noOpen: false,
     noStarters: false,
+    noPromptRouting: false,
     omakase: false,
     follow: false,
     purge: false,
@@ -171,6 +176,10 @@ function parseCliArgs(argv: string[]): ParsedCli {
       flags.noOpen = true;
     } else if (arg === "--no-starter-skills") {
       flags.noStarters = true;
+    } else if (arg === "--prompt-routing") {
+      flags.promptRouting = true;
+    } else if (arg === "--no-prompt-routing") {
+      flags.noPromptRouting = true;
     } else if (arg === "--json") {
       flags.json = true;
     } else if (arg === "--undelivered") {
@@ -686,6 +695,11 @@ async function uninstallLaunchd(opts: { purge?: boolean } = {}): Promise<void> {
     }
   }
 
+  try {
+    const { removePromptRoutingBlocks } = await import("../src/setup.ts");
+    removePromptRoutingBlocks();
+  } catch {}
+
   if (opts.purge) {
     const trashTargets = [
       findNativeAppPath(),
@@ -832,6 +846,7 @@ const SUBCOMMANDS = [
   "ask",
   "show",
   "validate",
+  "start",
   "review",
   "done",
   "file",
@@ -917,6 +932,13 @@ Example:
   EOF`);
     return true;
   }
+  if (topic === "start") {
+    console.log(`maistro start <screenId> [itemId...] [--note "<summary>"]
+
+Mark a screen's tracked task items (or specific itemId(s)) as In Progress ("running").
+Call this whenever the user approves work in terminal chat so mAIstro shows it in In Progress immediately.`);
+    return true;
+  }
   if (topic === "pr") {
     console.log(`maistro pr add <screenId> <prUrl> [--title "<label>"] [--block <itemId>] [--status open|draft|merged|closed]
 maistro pr remove <screenId> <prIdOrUrl>
@@ -939,6 +961,8 @@ Commands:
       Push non-blocking visual board and print screen metadata JSON
   maistro validate [file|-]
       Validate a palette JSON spec against the schema (exit 0 if valid, 1 with hints if invalid)
+  maistro start <screenId> [itemId...] [--note "<summary>"]
+      Mark dispatched or chat-approved item(s) as In Progress ("running")
   maistro review <screenId> [itemId...] [--note "<summary>"] [--artifact <path>...] [--pr <url>...]
       Mark dispatched item(s) or whole screen as To Review (ready for review)
   maistro done <screenId> [itemId...] [--note "<summary>"] [--artifact <path>...] [--pr <url>...]
@@ -985,7 +1009,7 @@ Commands:
       Export Markdown decision log to stdout
   maistro open [workspace]
       Ensure daemon is running & open http://127.0.0.1:${PORT}/ (or /w/<workspace>)
-  maistro setup [--omakase] [--dry-run] [--no-open] [--no-starter-skills]
+  maistro setup [--omakase] [--dry-run] [--no-open] [--no-starter-skills] [--prompt-routing|--no-prompt-routing]
       Interactive Omakase/Configure setup wizard (daemon, mAIstro.app, skills, config)
   maistro upgrade
       Rebuild UI & mAIstro.app and reload the running daemon after pulling updates
@@ -1050,6 +1074,8 @@ async function main() {
       dryRun: flags.dryRun,
       noOpen: flags.noOpen,
       noStarters: flags.noStarters,
+      promptRouting: flags.promptRouting,
+      noPromptRouting: flags.noPromptRouting,
       installDaemon: installLaunchd,
       ensureDaemon,
     });
@@ -1526,6 +1552,58 @@ async function main() {
       }),
     });
     if (!res.ok) throw await apiError(res, `Reply on ${screenId}`);
+    console.log(JSON.stringify(await res.json()));
+    return;
+  }
+
+  if (cmd === "start") {
+    const screenId = positional[0];
+    const itemIds = positional.slice(1);
+    if (!screenId) {
+      throw new Error('Usage: maistro start <screenId> [itemId...] [--note "<summary>"]');
+    }
+    const now = Date.now();
+    const itemStates: Record<string, { state: "running"; updatedAt: number; summary?: string }> = {};
+
+    if (itemIds.length > 0) {
+      for (const itemId of itemIds) {
+        itemStates[itemId] = {
+          state: "running",
+          updatedAt: now,
+          ...(flags.note ? { summary: flags.note } : {}),
+        };
+      }
+    } else {
+      const getRes = await apiFetch(`/api/screens/${encodeURIComponent(screenId)}`);
+      if (!getRes.ok) throw await apiError(getRes, `Lookup screen ${screenId}`);
+      const payload = (await getRes.json()) as ScreenRecord | { screen: ScreenRecord };
+      const existing = "screen" in payload && payload.screen ? payload.screen : (payload as ScreenRecord);
+      const blocks = Array.isArray(existing.spec?.blocks) ? (existing.spec.blocks as PaletteBlock[]) : [];
+      const { tracked } = classifyBlocks(blocks, existing.actionableOverrides);
+      for (const b of tracked) {
+        const prevState = existing.itemStates?.[b.id]?.state;
+        if (prevState === "done" || prevState === "deferred") continue;
+        itemStates[b.id] = {
+          state: "running",
+          updatedAt: now,
+          ...(flags.note ? { summary: flags.note } : {}),
+        };
+      }
+    }
+
+    const patch: ScreenUpdatePatch = {};
+    if (Object.keys(itemStates).length > 0) {
+      patch.itemStates = itemStates;
+    }
+    if (flags.artifacts.length > 0) {
+      patch.addArtifacts = resolveArtifactInputs(flags.artifacts, { blockId: flags.blockId, addedBy: "agent" });
+    }
+    const res = await apiFetch(`/api/screens/${encodeURIComponent(screenId)}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(patch),
+    });
+    if (!res.ok) throw await apiError(res, `Mark start on ${screenId}`);
     console.log(JSON.stringify(await res.json()));
     return;
   }
