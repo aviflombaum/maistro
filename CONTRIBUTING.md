@@ -7,17 +7,17 @@ mAIstro is an opinionated, local-first orchestration inbox built around a specif
 ## Prerequisites
 
 - **macOS 13+** (Ventura or later — required for the native AppKit + `WKWebView` app and `launchd` integration)
-- **[cmux](https://cmux.dev)** (used for Live Agents detection, surface focus, and prompt dispatch)
+- **[Ghostty](https://ghostty.org)**, **[Rex](https://www.superlogical.com/rex)**, and/or **[cmux](https://cmux.dev)** (used for Live Agents detection, pane/surface focus, and prompt dispatch)
 - **[Bun](https://bun.sh)** (runtime, bundler, SQLite driver, and test runner)
 
 ## What PRs Are Welcome
 
-- **Welcome directly:** Bug fixes, reliability improvements, macOS / `WKWebView` shell polish, skill/reference fixes, and documentation updates.
+- **Welcome directly:** Bug fixes, reliability improvements, macOS / `WKWebView` shell polish, skill/reference fixes, documentation updates, and self-contained community [terminal adapters](docs/terminal-adapters.md) (for Ghostty-based shells or terminals with CLI/IPC/AppleScript APIs — note that maintainer support covers Ghostty, Rex, and `cmux`).
 - **Open an issue first:** New features, UI layout changes, new block primitives, or protocol changes. Because mAIstro has a strong product and design direction, please open an issue to discuss the idea before spending time on a PR that may not fit the roadmap.
 
 ## Local Development & Verification
 
-After `bun install`, run `bun run dev` and open the printed URL. The command starts a local daemon on a free port, creates a sample screen in a temporary home, and watches `ui/`. Rebuilds go to `dist/dev-ui` and reload the development inbox. Live cmux access is disabled. Press Control-C to stop both processes and move temporary state to Trash.
+After `bun install`, run `bun run dev` and open the printed URL. The command starts a local daemon on a free port, creates a sample screen in a temporary home, and watches `ui/`. Rebuilds go to `dist/dev-ui` and reload the development inbox. Live terminal access (Ghostty, Rex, and `cmux`) is disabled. Press Control-C to stop both processes and move temporary state to Trash.
 
 The normal `build:ui` command below updates the installed inbox if it runs from this checkout.
 
