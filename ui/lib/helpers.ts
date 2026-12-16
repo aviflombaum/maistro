@@ -298,3 +298,15 @@ export function isTypingTarget(target: EventTarget | null): boolean {
   if (target.isContentEditable) return true;
   return false;
 }
+
+/**
+ * The packaged Mac app registers a `maistroUpdate` script message handler only
+ * when its Sparkle updater exists. Browsers and source builds return null.
+ */
+export function nativeUpdater(host: unknown = globalThis): { postMessage(message: unknown): void } | null {
+  const handler = (host as { webkit?: { messageHandlers?: { maistroUpdate?: { postMessage?: unknown } } } } | null)
+    ?.webkit?.messageHandlers?.maistroUpdate;
+  return typeof handler?.postMessage === "function"
+    ? (handler as { postMessage(message: unknown): void })
+    : null;
+}
