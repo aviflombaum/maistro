@@ -25,11 +25,7 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: bun run build:ui
       - run: bash scripts/sparkle.sh
-      - run: bun run build:app --standalone
-        env:
-          # Public placeholder for unsigned PR builds only.
-          SPARKLE_PUBLIC_KEY: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
-      - run: bash scripts/dmg.sh
+      - run: bash scripts/rehearse-update.sh
       - run: bash scripts/smoke-dmg.sh dist/*.dmg
       - run: bash scripts/runner-install.sh
       - uses: oven-sh/setup-bun@v2

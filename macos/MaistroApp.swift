@@ -79,6 +79,7 @@ final class MaistroAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
         Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/maistro-cli")
     }
     private var setupInProgress = false
+    private var quitAfterSetup = false
     private var focusAfterSetup = false
 
     #if canImport(Sparkle)
@@ -104,7 +105,7 @@ final class MaistroAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
                 try process.run()
                 let data = output.fileHandleForReading.readDataToEndOfFile()
                 process.waitUntilExit()
-                let details = String(decoding: data.suffix(1800), as: UTF8.self)
+                let details = String(String(decoding: data, as: UTF8.self).suffix(1800))
                 failure = process.terminationStatus == 0 ? nil :
                     (details.isEmpty ? "maistro exited with status \(process.terminationStatus)." : details)
             } catch {
@@ -124,6 +125,7 @@ final class MaistroAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
         guard ["/Applications", home.appendingPathComponent("Applications").path].contains(folder),
               files.isWritableFile(atPath: app.path) else {
             let alert = NSAlert()
+            NSApp.activate(ignoringOtherApps: true)
             alert.messageText = "Move mAIstro to Applications"
             alert.informativeText = "Copy the app to Applications or ~/Applications, then open that writable copy to finish setup."
             alert.runModal()
@@ -139,6 +141,7 @@ final class MaistroAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
         let executable = (job?["ProgramArguments"] as? [String])?.first
         if executable != app.appendingPathComponent("Contents/MacOS/maistro-daemon").path {
             let alert = NSAlert()
+            NSApp.activate(ignoringOtherApps: true)
             alert.messageText = installed ? "Switch to the bundled mAIstro service?" : "Set up mAIstro?"
             let service = installed
                 ? "Replace the existing background service and keep your inbox and settings."
@@ -156,8 +159,13 @@ final class MaistroAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
         runCLI(arguments) { [weak self] failure in
             guard let self else { return }
             self.setupInProgress = false
+            if self.quitAfterSetup {
+                NSApp.reply(toApplicationShouldTerminate: true)
+                return
+            }
             if let failure {
                 let alert = NSAlert()
+                NSApp.activate(ignoringOtherApps: true)
                 alert.messageText = "Couldn’t start the mAIstro service"
                 alert.informativeText = failure
                 alert.addButton(withTitle: "Retry")
@@ -190,7 +198,10 @@ final class MaistroAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
     // Sparkle can retry termination after a cancellation. Recheck the daemon
     // each time so a job that started during download also blocks installation.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard !setupInProgress else { return .terminateCancel }
+        if setupInProgress {
+            quitAfterSetup = true
+            return .terminateLater
+        }
         #if canImport(Sparkle)
         if pendingInstallation {
             guard !preparingUpdate else { return .terminateLater }

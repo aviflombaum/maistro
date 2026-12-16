@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite";
-import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readlinkSync, readFileSync, realpathSync, renameSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { getDefaultPort, getSocketPath, getStateDir } from "./config.ts";
@@ -87,7 +87,17 @@ function installLink() {
     if (existsSync(candidate) && realpathSync(candidate) === cliBinary) return;
   }
   mkdirSync(userBin, { recursive: true });
-  // Never overwrite a user-owned executable or a different package manager's link.
+  const existing = lstatSync(link, { throwIfNoEntry: false });
+  if (existing) {
+    const prior = existing.isSymbolicLink() ? readlinkSync(link) : "";
+    const managed = ["/Applications", join(homedir(), "Applications")].some(
+      dir => prior === join(dir, "mAIstro.app/Contents/MacOS/maistro-cli")
+    );
+    if (!managed) throw Error(`Another executable owns ${link}. Move it before installing mAIstro.`);
+    symlinkSync(cliBinary, link + ".new");
+    renameSync(link + ".new", link);
+    return;
+  }
   symlinkSync(cliBinary, link);
   console.log(`Add ${userBin} first on PATH and restart existing terminals.`);
 }

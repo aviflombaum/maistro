@@ -539,6 +539,8 @@ function buildLaunchdPlist(): string {
 function tryKickstartLaunchd(): boolean {
   if (process.platform !== "darwin" || !existsSync(LAUNCHD_PLIST)) return false;
   const plist = readFileSync(LAUNCHD_PLIST, "utf8");
+  // Only the owning app may reload a suspended service during a bundle swap.
+  if (plist.includes("/Contents/MacOS/maistro-daemon")) return false;
   const installedPort = plist.match(/<key>MAISTRO_PORT<\/key>\s*<string>(\d+)<\/string>/)?.[1];
   if (Number(installedPort) !== PORT) return false;
   const domain = guiDomain();
@@ -636,7 +638,9 @@ async function ensureDaemon(): Promise<void> {
     }
   }
 
-  if (packaged) throw Error("Open mAIstro.app to start the bundled service.");
+  if (packaged || (existsSync(LAUNCHD_PLIST) && readFileSync(LAUNCHD_PLIST, "utf8").includes("/Contents/MacOS/maistro-daemon"))) {
+    throw Error("Open mAIstro.app to start the bundled service.");
+  }
 
   // Fallback: true POSIX setsid() detached spawn via node:child_process so parent PGID kills never touch it
   const child = spawn(process.execPath, [DAEMON_PATH], {

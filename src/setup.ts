@@ -340,7 +340,7 @@ export async function runSetup(opts: {
       if (mode === "configure") {
         console.log("");
         userName = await ask("Display name", currentCfg.userName);
-        doDaemon = await askYesNo("Install persistent macOS LaunchAgent daemon?", true);
+        if (!packaged) doDaemon = await askYesNo("Install persistent macOS LaunchAgent daemon?", true);
         if (hasSwiftc) {
           doNativeApp = await askYesNo("Build & install native ~/Applications/mAIstro.app?", true);
         }
@@ -390,8 +390,10 @@ export async function runSetup(opts: {
   }
   const issues: string[] = [];
   if (!packaged && !hasSwiftc && process.env.MAISTRO_BROWSER !== "1") issues.push("Swift unavailable. Install Xcode Command Line Tools and rerun maistro setup.");
-  if (!packaged || mode === "configure" || !existsSync(CONFIG_PATH)) saveConfig({ userName, extraSkillDirs, port: opts.port });
-  console.log(`  ✓ Saved config -> ${CONFIG_PATH}`);
+  if (!packaged || mode === "configure" || !existsSync(CONFIG_PATH)) {
+    saveConfig({ userName, extraSkillDirs, port: opts.port });
+    console.log(`  ✓ Saved config -> ${CONFIG_PATH}`);
+  }
 
   if (!packaged) {
     // 2. Build fresh UI bundle so setup / post-pull reruns never serve stale assets
