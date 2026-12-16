@@ -234,7 +234,7 @@ async function main() {
       "swiftc",
       "-O",
       "-target",
-      `${process.arch === "arm64" ? "arm64" : "x86_64"}-apple-macosx13.0`,
+      "arm64-apple-macosx13.0",
       ...(sparkle ? ["-F", join(DIST_DIR, "sparkle"), "-framework", "Sparkle",
         "-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"] : []),
       "-parse-as-library",
