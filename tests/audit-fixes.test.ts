@@ -704,6 +704,16 @@ process.exit(0);
       expect(udsStatus.ok).toBe(true);
       expect(udsStatus.socketPath).toBe(sockPath);
 
+      for (const mode of ["show", "ask"]) {
+        const result = await fetch(`${base}/api/screens`, {
+          unix: sockPath, method: "POST",
+          body: JSON.stringify({ mode, silent: true, workspace: "urls",
+            spec: { title: "Socket URL", blocks: [{ kind: "card", id: "test", title: "URL" }] } }),
+        } as RequestInit);
+        const data = await result.json() as { id: string; url: string };
+        expect(data.url).toBe(`${base}/w/urls/${data.id}`);
+      }
+
       // 2. Enqueue a waiter-leased dispatch job, kill daemon BEFORE lease expires, restart daemon,
       //    and verify the new daemon recovers the expired SQLite lease and fires the 1-line cmux claim poke!
       const createRes = await fetch(`${base}/api/screens`, {
@@ -817,6 +827,6 @@ process.exit(0);
     expect(syntax.exitCode).toBe(0);
     const src = readFileSync(installScript, "utf8");
     expect(src).not.toContain("maistro setup </dev/tty");
-    expect(src).toContain('"$LINKED_BIN" setup "${SETUP_ARGS[@]}"');
+    expect(src).toContain('"$LINKED_BIN" setup --omakase "$routing"');
   });
 });

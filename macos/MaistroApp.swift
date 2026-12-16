@@ -1,3 +1,6 @@
+#if canImport(Sparkle)
+import Sparkle
+#endif
 import Cocoa
 import ServiceManagement
 import WebKit
@@ -60,7 +63,8 @@ final class MaistroAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
         app.setActivationPolicy(.regular)
         let delegate = MaistroAppDelegate()
         app.delegate = delegate
-        app.run()
+        // The delegate is weakly referenced while asynchronous setup runs.
+        withExtendedLifetime(delegate) { app.run() }
     }
 
     // MARK: - App Lifecycle
@@ -71,11 +75,157 @@ final class MaistroAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
         return event.paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue == keyAELaunchedAsLogInItem
     }
 
-    func applicationDidFinishLaunching(_ notification: Notification) {
-        buildMainMenu()
-        buildStatusItem()
-        buildWindow()
+    private var bundledCLI: URL {
+        Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/maistro-cli")
+    }
+    private var setupInProgress = false
+    private var quitAfterSetup = false
+    private var focusAfterSetup = false
 
+    #if canImport(Sparkle)
+    private var updaterController: SPUStandardUpdaterController?
+    private var pendingInstallation = false
+    private var preparingUpdate = false
+    private var serviceStopped = false
+    #endif
+
+    /// Drain output on a worker thread. Waiting for exit before reading can fill the pipe.
+    private func runCLI(_ arguments: [String], completion: @escaping (String?) -> Void) {
+        let cli = bundledCLI
+        DispatchQueue.global(qos: .userInitiated).async {
+            let process = Process()
+            let output = Pipe()
+            process.executableURL = cli
+            process.arguments = arguments
+            process.standardInput = FileHandle.nullDevice
+            process.standardError = output
+            process.standardOutput = output
+            let failure: String?
+            do {
+                try process.run()
+                let data = output.fileHandleForReading.readDataToEndOfFile()
+                process.waitUntilExit()
+                let details = String(String(decoding: data, as: UTF8.self).suffix(1800))
+                failure = process.terminationStatus == 0 ? nil :
+                    (details.isEmpty ? "maistro exited with status \(process.terminationStatus)." : details)
+            } catch {
+                failure = error.localizedDescription
+            }
+            RunLoop.main.perform(inModes: [.default, .modalPanel]) { completion(failure) }
+        }
+    }
+
+    private let setupArguments = ["setup", "--omakase", "--no-open", "--no-starter-skills"]
+
+    private func startPackagedApp(inBackground: Bool) {
+        let files = FileManager.default
+        let home = files.homeDirectoryForCurrentUser
+        let app = Bundle.main.bundleURL.resolvingSymlinksInPath()
+        let folder = app.deletingLastPathComponent().path
+        guard ["/Applications", home.appendingPathComponent("Applications").path].contains(folder),
+              files.isWritableFile(atPath: app.path) else {
+            let alert = NSAlert()
+            NSApp.activate(ignoringOtherApps: true)
+            alert.messageText = "Move mAIstro to Applications"
+            alert.informativeText = "Copy the app to Applications or ~/Applications, then open that writable copy to finish setup."
+            alert.runModal()
+            NSApp.terminate(nil)
+            return
+        }
+
+        let agent = home.appendingPathComponent("Library/LaunchAgents/dev.maistro.daemon.plist")
+        var arguments = setupArguments
+        let installed = files.fileExists(atPath: agent.path)
+        let plist = try? Data(contentsOf: agent)
+        let job = plist.flatMap { try? PropertyListSerialization.propertyList(from: $0, format: nil) as? [String: Any] }
+        let executable = (job?["ProgramArguments"] as? [String])?.first
+        if executable != app.appendingPathComponent("Contents/MacOS/maistro-daemon").path {
+            let alert = NSAlert()
+            NSApp.activate(ignoringOtherApps: true)
+            alert.messageText = installed ? "Switch to the bundled mAIstro service?" : "Set up mAIstro?"
+            let service = installed
+                ? "Replace the existing background service and keep your inbox and settings."
+                : "Run the inbox service in the background when you sign in."
+            alert.informativeText = service + "\n\nSetup also links the maistro command and adds the core skill to your agent folders. Include ~/.local/bin in your PATH unless Homebrew manages the command."
+            alert.addButton(withTitle: installed ? "Switch Service" : "Set Up")
+            alert.addButton(withTitle: "Cancel")
+            guard alert.runModal() == .alertFirstButtonReturn else {
+                NSApp.terminate(nil)
+                return
+            }
+            if installed { arguments.append("--migrate") }
+        }
+        setupInProgress = true
+        runCLI(arguments) { [weak self] failure in
+            guard let self else { return }
+            self.setupInProgress = false
+            if self.quitAfterSetup {
+                NSApp.reply(toApplicationShouldTerminate: true)
+                return
+            }
+            if let failure {
+                let alert = NSAlert()
+                NSApp.activate(ignoringOtherApps: true)
+                alert.messageText = "Couldn’t start the mAIstro service"
+                alert.informativeText = failure
+                alert.addButton(withTitle: "Retry")
+                alert.addButton(withTitle: "Quit")
+                if alert.runModal() == .alertFirstButtonReturn {
+                    self.startPackagedApp(inBackground: inBackground)
+                } else {
+                    NSApp.terminate(nil)
+                }
+                return
+            }
+            #if canImport(Sparkle)
+            self.updaterController = SPUStandardUpdaterController(
+                startingUpdater: true, updaterDelegate: self, userDriverDelegate: nil
+            )
+            #endif
+            self.finishLaunching(inBackground: inBackground)
+        }
+    }
+
+    private func addUpdateMenu(to menu: NSMenu) {
+        #if canImport(Sparkle)
+        guard let controller = updaterController else { return }
+        menu.addItem(withTitle: "Check for Updates…",
+                     action: #selector(SPUStandardUpdaterController.checkForUpdates(_:)),
+                     keyEquivalent: "").target = controller
+        #endif
+    }
+
+    // Sparkle can retry termination after a cancellation. Recheck the daemon
+    // each time so a job that started during download also blocks installation.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if setupInProgress {
+            quitAfterSetup = true
+            return .terminateLater
+        }
+        #if canImport(Sparkle)
+        if pendingInstallation {
+            guard !preparingUpdate else { return .terminateLater }
+            preparingUpdate = true
+            runCLI(["prepare-update"]) { [weak self] failure in
+                guard let self else { return }
+                self.preparingUpdate = false
+                self.serviceStopped = failure == nil
+                if let failure {
+                    let alert = NSAlert()
+                    alert.messageText = "Update postponed"
+                    alert.informativeText = failure + "\n\nQuit mAIstro to retry once work has finished."
+                    alert.runModal()
+                }
+                sender.reply(toApplicationShouldTerminate: self.pendingInstallation && self.serviceStopped)
+                if !self.pendingInstallation { self.restoreServiceIfNeeded() }
+            }
+            return .terminateLater
+        }
+        #endif
+        return .terminateNow
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
         let startInBackground =
             CommandLine.arguments.contains("--background") ||
             isLaunchedAsLoginItem() ||
@@ -89,12 +239,23 @@ final class MaistroAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
             }
         }
 
+        if FileManager.default.isExecutableFile(atPath: bundledCLI.path) {
+            startPackagedApp(inBackground: startInBackground)
+        } else {
+            finishLaunching(inBackground: startInBackground)
+        }
+    }
+
+    private func finishLaunching(inBackground: Bool) {
+        buildMainMenu()
+        buildStatusItem()
+        buildWindow()
         let initialURL = pendingURL ?? baseURL
         pendingURL = nil
         pendingOpenInBackground = false
         navigate(to: initialURL)
 
-        if !startInBackground {
+        if !inBackground || focusAfterSetup {
             window.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
         }
@@ -125,6 +286,7 @@ final class MaistroAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
         } else {
             pendingURL = target
             pendingOpenInBackground = isBackground
+            if !isBackground { focusAfterSetup = true }
         }
     }
 
@@ -183,6 +345,7 @@ final class MaistroAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
         loginItem.target = self
         launchAtLoginMenuItem = loginItem
         menu.addItem(loginItem)
+        addUpdateMenu(to: menu)
         menu.addItem(.separator())
         menu.addItem(withTitle: "Quit mAIstro", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
 
@@ -373,6 +536,7 @@ final class MaistroAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
     }
 
     private func showAndFocusWindow() {
+        guard window != nil else { focusAfterSetup = true; return }
         if window.isMiniaturized {
             window.deminiaturize(nil)
         }
@@ -791,6 +955,7 @@ final class MaistroAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
         let appMenuItem = NSMenuItem()
         let appMenu = NSMenu()
         appMenu.addItem(withTitle: "About mAIstro", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        addUpdateMenu(to: appMenu)
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "Hide mAIstro", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         let hideOthers = appMenu.addItem(withTitle: "Hide Others", action: #selector(NSApplication.hideOtherApplications(_:)), keyEquivalent: "h")
@@ -858,3 +1023,29 @@ final class MaistroAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
         NSApp.windowsMenu = windowMenu
     }
 }
+
+#if canImport(Sparkle)
+extension MaistroAppDelegate: SPUUpdaterDelegate {
+    func updater(_ updater: SPUUpdater, willInstallUpdate item: SUAppcastItem) {
+        pendingInstallation = true
+    }
+
+    func updater(_ updater: SPUUpdater, didAbortWithError error: Error) {
+        pendingInstallation = false
+        restoreServiceIfNeeded()
+    }
+
+    private func restoreServiceIfNeeded() {
+        guard serviceStopped else { return }
+        serviceStopped = false
+        runCLI(setupArguments) { failure in
+            if let failure {
+                let alert = NSAlert()
+                alert.messageText = "Couldn’t restart the mAIstro service"
+                alert.informativeText = failure + "\n\nReopen mAIstro to retry."
+                alert.runModal()
+            }
+        }
+    }
+}
+#endif

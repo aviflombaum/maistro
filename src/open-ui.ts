@@ -1,3 +1,4 @@
+import { packaged, contents } from "./runtime.ts";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -14,6 +15,7 @@ const NATIVE_APP_CANDIDATES = [
 export function findNativeAppPath(): string | null {
   if (process.platform !== "darwin") return null;
   if (process.env.MAISTRO_BROWSER === "1") return null;
+  if (packaged) return join(contents, "..");
   for (const candidate of NATIVE_APP_CANDIDATES) {
     if (existsSync(candidate)) return candidate;
   }

@@ -27,6 +27,7 @@ import {
   type ThreadMessage,
 } from "./types.ts";
 
+import { resources, buildId } from "./runtime.ts";
 import pkg from "../package.json";
 
 export const PALETTE_VERSION = pkg.version;
@@ -328,7 +329,7 @@ async function runStandaloneQuestion(
 }
 const SOUND_ASK = "/System/Library/Sounds/Glass.aiff";
 const SOUND_SHOW = "/System/Library/Sounds/Pop.aiff";
-const UI_DIST_DIR = resolve(join(import.meta.dir, "..", "dist", process.env.MAISTRO_DEV === "1" ? "dev-ui" : "ui"));
+const UI_DIST_DIR = resolve(join(resources, "dist", process.env.MAISTRO_DEV === "1" ? "dev-ui" : "ui"));
 
 const FALLBACK_HTML = `<!doctype html>
 <html lang="en">
@@ -1318,6 +1319,8 @@ function cleanupUnixSocket(): void {
   } catch {}
 }
 
+let updatingUntil = 0;
+
 async function handleFetch(
   req: Request,
   srv: ReturnType<typeof Bun.serve<WsData>>,
@@ -1340,6 +1343,16 @@ async function handleFetch(
         return new Response("Forbidden", { status: 403 });
       }
 
+      // Reserve a bounded handoff window before launchd unloads this binary.
+      if (isUnixSocket && req.method === "POST" && pathname === "/api/prepare-update") {
+        const counts = store.getCounts();
+        if (counts.activeJobCount || counts.queuedJobCount) return new Response("Jobs pending", { status: 409 });
+        updatingUntil = Date.now() + 15000;
+        return Response.json({ pid: process.pid });
+      }
+      if (Date.now() < updatingUntil && req.method !== "GET") {
+        return new Response("Updating, retry shortly", { status: 503 });
+      }
       if (pathname === "/ws") {
         const role = url.searchParams.get("role") === "cli" ? "cli" : "browser";
         const workspace = normalizeSubscription(url.searchParams.get("workspace"));
@@ -1354,6 +1367,7 @@ async function handleFetch(
         return Response.json({
           ok: true,
           version: PALETTE_VERSION,
+          buildId,
           userName: loadConfig().userName,
           pid: process.pid,
           uptimeMs: Date.now() - STARTED_AT,
@@ -1957,7 +1971,7 @@ async function handleFetch(
           provenance,
         });
 
-        const pageUrl = `http://127.0.0.1:${srv.port}/w/${record.workspace}/${record.id}`;
+        const pageUrl = `http://127.0.0.1:${server.port}/w/${record.workspace}/${record.id}`;
         const anyBrowserOpen = browserSockets.size > 0;
         let reusedTab = false;
         for (const ws of browserSockets) {

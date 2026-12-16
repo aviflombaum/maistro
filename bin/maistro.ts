@@ -4,6 +4,7 @@ import { accessSync, constants, existsSync, lstatSync, mkdirSync, readFileSync, 
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { canRunGit, packaged, daemonBinary, resources } from "../src/runtime.ts";
 import pkg from "../package.json";
 import { classifyBlocks } from "../src/blocks.ts";
 import {
@@ -88,6 +89,7 @@ interface ParsedFlags {
   noStarters: boolean;
   promptRouting?: boolean;
   noPromptRouting: boolean;
+  migrate?: boolean;
   omakase: boolean;
   follow: boolean;
   purge: boolean;
@@ -195,6 +197,8 @@ function parseCliArgs(argv: string[]): ParsedCli {
       flags.archive = true;
     } else if (arg === "--unarchive") {
       flags.unarchive = true;
+    } else if (arg === "--migrate") {
+      flags.migrate = true;
     } else if (arg === "--omakase" || arg === "--yes" || arg === "-y") {
       flags.omakase = true;
     } else if (arg === "--follow" || arg === "-f") {
@@ -394,11 +398,11 @@ function detectContext(
   const cwd = process.cwd();
   let repoPath = cwd;
   let branch: string | undefined;
-  const gitInfo = spawnSync("git", ["rev-parse", "--show-toplevel", "--abbrev-ref", "HEAD"], {
+  const gitInfo = canRunGit() && spawnSync("git", ["rev-parse", "--show-toplevel", "--abbrev-ref", "HEAD"], {
     encoding: "utf8",
     stdio: ["ignore", "pipe", "ignore"],
   });
-  if (gitInfo.status === 0 && gitInfo.stdout) {
+  if (gitInfo && gitInfo.status === 0 && gitInfo.stdout) {
     const lines = gitInfo.stdout.trim().split(/\r?\n/);
     if (lines[0]?.trim()) repoPath = lines[0].trim();
     if (lines[1]?.trim()) branch = lines[1].trim();
@@ -486,8 +490,9 @@ function resolveStableBunExecutable(): string {
 }
 
 function buildLaunchdPlist(): string {
-  const bunBin = resolveStableBunExecutable();
+  const bunBin = packaged ? daemonBinary : resolveStableBunExecutable();
   const pathEnv = [
+    join(homedir(), ".local", "bin"),
     join(homedir(), ".local", "share", "mise", "shims"),
     join(homedir(), ".bun", "bin"),
     "/opt/homebrew/bin",
@@ -504,7 +509,7 @@ function buildLaunchdPlist(): string {
   <key>ProgramArguments</key>
   <array>
     <string>${xmlEscape(bunBin)}</string>
-    <string>${xmlEscape(DAEMON_PATH)}</string>
+    ${packaged ? "" : `<string>${xmlEscape(DAEMON_PATH)}</string>`}
   </array>
   <key>RunAtLoad</key>
   <true/>
@@ -534,6 +539,8 @@ function buildLaunchdPlist(): string {
 function tryKickstartLaunchd(): boolean {
   if (process.platform !== "darwin" || !existsSync(LAUNCHD_PLIST)) return false;
   const plist = readFileSync(LAUNCHD_PLIST, "utf8");
+  // Only the owning app may reload a suspended service during a bundle swap.
+  if (plist.includes("/Contents/MacOS/maistro-daemon")) return false;
   const installedPort = plist.match(/<key>MAISTRO_PORT<\/key>\s*<string>(\d+)<\/string>/)?.[1];
   if (Number(installedPort) !== PORT) return false;
   const domain = guiDomain();
@@ -631,6 +638,10 @@ async function ensureDaemon(): Promise<void> {
     }
   }
 
+  if (packaged || (existsSync(LAUNCHD_PLIST) && readFileSync(LAUNCHD_PLIST, "utf8").includes("/Contents/MacOS/maistro-daemon"))) {
+    throw Error("Open mAIstro.app to start the bundled service.");
+  }
+
   // Fallback: true POSIX setsid() detached spawn via node:child_process so parent PGID kills never touch it
   const child = spawn(process.execPath, [DAEMON_PATH], {
     detached: true,
@@ -646,7 +657,14 @@ async function ensureDaemon(): Promise<void> {
   throw new Error(`Failed to start maistro daemon on ${BASE_HTTP}`);
 }
 
-async function installLaunchd(): Promise<void> {
+async function installLaunchd(migrate = false): Promise<void> {
+  if (packaged) {
+    const { installPackage } = await import("../src/packaged-service.ts");
+    return installPackage(LAUNCHD_PLIST, buildLaunchdPlist(), migrate);
+  }
+  if (existsSync(LAUNCHD_PLIST) && readFileSync(LAUNCHD_PLIST, "utf8").includes("/Contents/MacOS/maistro-daemon")) {
+    throw Error("The installed app manages this daemon. Unregister it before switching to a source install.");
+  }
   if (process.platform !== "darwin") {
     throw new Error("launchd installation is macOS-only.");
   }
@@ -1108,10 +1126,22 @@ async function main() {
     return;
   }
 
+  if (!packaged && ["setup", "upgrade", "uninstall"].includes(cmd) && !flags.dryRun &&
+      existsSync(LAUNCHD_PLIST) && readFileSync(LAUNCHD_PLIST, "utf8").includes("/Contents/MacOS/maistro-daemon")) {
+    throw Error("An installed app owns this service. Use the CLI inside the app bundle.");
+  }
+
+  if (packaged && ["unregister", "prepare-update", "uninstall"].includes(cmd)) {
+    const { detachPackage } = await import("../src/packaged-service.ts");
+    if (flags.purge) throw Error("Packaged uninstall preserves user data. Remove the app separately.");
+    await detachPackage(LAUNCHD_PLIST, cmd === "prepare-update");
+    return;
+  }
+
   if (cmd === "setup") {
     const { runSetup } = await import("../src/setup.ts");
     await runSetup({
-      repoRoot: resolve(__dirname, ".."),
+      repoRoot: resources,
       port: PORT,
       omakaseFlag: flags.omakase,
       dryRun: flags.dryRun,
@@ -1119,13 +1149,18 @@ async function main() {
       noStarters: flags.noStarters,
       promptRouting: flags.promptRouting,
       noPromptRouting: flags.noPromptRouting,
-      installDaemon: installLaunchd,
+      installDaemon: () => installLaunchd(flags.migrate),
       ensureDaemon,
     });
     return;
   }
 
   if (cmd === "upgrade") {
+    if (packaged) {
+      console.log("Choose Check for Updates… in mAIstro.app or run brew upgrade --cask maistro for a cask installation.");
+      return;
+    }
+    console.log("Rebuilding the current checkout. Fetch source changes separately.");
     const repoRoot = resolve(__dirname, "..");
     console.log(`Upgrading mAIstro v${VERSION} in ${repoRoot}...`);
     const depsRes = spawnSync(process.execPath, ["install"], { cwd: repoRoot, stdio: "inherit" });
@@ -1135,7 +1170,7 @@ async function main() {
     if (process.platform === "darwin" && (findNativeAppPath() || Bun.which("swiftc"))) {
       const appRes = spawnSync(process.execPath, ["run", "install:app"], { cwd: repoRoot, stdio: "inherit" });
       if (appRes.status !== 0) {
-        console.error("[maistro] Warning: native mAIstro.app rebuild failed; retry with 'bun run install:app'.");
+        throw Error("Native mAIstro.app rebuild failed. Retry with bun run install:app.");
       }
     }
     if (existsSync(LAUNCHD_PLIST)) {
@@ -1145,7 +1180,9 @@ async function main() {
       await Bun.sleep(200);
       await ensureDaemon();
     }
-    console.log(`✓ mAIstro upgraded to v${VERSION}`);
+    const running = await getStatus();
+    if (running && running.version !== VERSION) throw Error(`Daemon is still running v${running.version}`);
+    console.log(`✓ Rebuilt mAIstro v${VERSION}. Daemon: ${running?.version ?? "offline"}`);
     return;
   }
 

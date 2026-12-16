@@ -1,3 +1,4 @@
+import { canRunGit } from "./runtime.ts";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
@@ -44,6 +45,7 @@ export function inspectConfigFile(): { exists: boolean; valid: boolean; error?: 
 
 function getGitFirstName(): string | null {
   if (cachedGitFirstName !== undefined) return cachedGitFirstName;
+  if (!canRunGit()) return null;
   try {
     const proc = Bun.spawnSync(["git", "config", "--global", "user.name"], {
       stdout: "pipe",

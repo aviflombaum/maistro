@@ -1,0 +1,52 @@
+# A real controlling terminal is essential. Piping canned responses into Bun
+# misses stalls that occur only after readline waits for a human.
+set timeout 8
+set scenario [lindex $argv 0]
+if {[string match "direct*" $scenario]} {
+    spawn /bin/bash $env(INSTALLER)
+} else {
+    spawn /bin/bash -c {set -o pipefail; cat "$INSTALLER" | /bin/bash}
+}
+proc answer {prompt keys} {
+    expect {
+        -exact $prompt { send -- $keys }
+        timeout { error "Timed out waiting for $prompt" }
+        eof { error "Unexpected EOF waiting for $prompt" }
+    }
+}
+if {$scenario eq "missing"} {
+    answer "Install Bun now" "n\r"
+} else {
+    answer "Style (1 or 2)" ""
+    if {$scenario in {direct-delayed delayed}} { after 1000 }
+    switch $scenario {
+        direct - direct-delayed { send -- "1\r" }
+        direct-invalid { send -- "9\r" }
+        direct-routing { send -- "1\r"; answer "global agent instructions" "\r" }
+        direct-configure {
+            send -- "2\r"
+            answer "Display name" "Fixture\r"
+            answer "Install persistent" "n\r"
+            answer "Install `maistro`" "n\r"
+            answer "global prompts" "\r"
+            answer "Extra skill" "\r"
+            answer "Open mAIstro" "n\r"
+        }
+        configure { send -- "2\r" }
+        cancel { send -- "\003" }
+        invalid { send -- "3\r" }
+        eof { send -- "\004" }
+        delayed - failure { send -- "1\r"; answer "global agent instructions" "n\r" }
+        route { send -- "1\r"; answer "global agent instructions" "y\r" }
+        route-eof { send -- "1\r"; answer "global agent instructions" "\004" }
+        blank { send -- "\r"; answer "global agent instructions" "\r" }
+        default { error "Unknown scenario $scenario" }
+    }
+}
+expect {
+    timeout { error "Installer did not exit" }
+    eof {}
+}
+set status [wait]
+if {[lindex $status 4] eq "CHILDKILLED"} { exit 130 }
+exit [lindex $status 3]
