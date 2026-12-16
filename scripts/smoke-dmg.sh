@@ -2,10 +2,9 @@
 # Test a detached copy with no Bun, checkout, user state or registered agent.
 set -euo pipefail
 image=${1:?Pass a DMG path}
-expected=$(basename "$image" | sed -E 's/^mAIstro-([0-9]+\.[0-9]+\.[0-9]+)-(arm64|x64)\.dmg$/\1/')
+expected=$(basename "$image" | sed -E 's/^mAIstro-([0-9]+\.[0-9]+\.[0-9]+)-arm64\.dmg$/\1/')
 case "$image" in
   *-arm64.dmg) arch=arm64; cpu=arm64 ;;
-  *-x64.dmg) arch=x64; cpu=x86_64 ;;
   *) exit 1 ;;
 esac
 test "$(uname -m)" = "$cpu"

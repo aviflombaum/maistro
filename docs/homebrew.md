@@ -1,10 +1,10 @@
 # Rehearse a Homebrew release
 
-The cask installs the same ad hoc DMG as the direct download. Homebrew owns the CLI link. Use a disposable logged-in Mac for each architecture. Start from a clean snapshot with Homebrew available and no existing mAIstro installation.
+The cask installs the same ad hoc Apple silicon (`arm64`) DMG as the direct download. Homebrew owns the CLI link. Use a disposable logged-in Apple silicon Mac starting from a clean snapshot with Homebrew available and no existing mAIstro installation.
 
 ## Generate the candidate
 
-Use the release checkout with both tested release images in `dist/`. The generator reads the stable version from `package.json` and checks each disk image for corruption before hashing. Verify the Sparkle signatures separately. Homebrew can flag a missing Developer ID or notarization. Keep normal quarantine checks enabled. The two filenames must be `mAIstro-<version>-arm64.dmg` and `mAIstro-<version>-x64.dmg`. Never replace a published image in place.
+Use the release checkout with the tested release image in `dist/`. The generator reads the stable version from `package.json` and checks the disk image for corruption before hashing. Verify the Sparkle signature separately. Homebrew can flag a missing Developer ID or notarization. Keep normal quarantine checks enabled. The filename must be `mAIstro-<version>-arm64.dmg`. Never replace a published image in place.
 
 ```bash
 set -eu
@@ -40,4 +40,4 @@ Repeat with the previous version first, then change the fixture to the new versi
 
 ## Publication gate
 
-After approval and GitHub asset publication, place the unmodified candidate in the proposed `aviflombaum/homebrew-tap` checkout as `Casks/maistro.rb`. On a fresh runner, tap that local checkout and run `brew audit --cask --online aviflombaum/tap/maistro` and `brew install --cask aviflombaum/tap/maistro`. Publish the tap only after both architectures pass. See the [Cask Cookbook](https://docs.brew.sh/Cask-Cookbook) for the architecture and binary link conventions.
+After approval and GitHub asset publication, place the unmodified candidate in the proposed `aviflombaum/homebrew-tap` checkout as `Casks/maistro.rb`. On a fresh runner, tap that local checkout and run `brew audit --cask --online aviflombaum/tap/maistro` and `brew install --cask aviflombaum/tap/maistro`. Publish the tap only after verification passes. See the [Cask Cookbook](https://docs.brew.sh/Cask-Cookbook) for the architecture and binary link conventions.

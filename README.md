@@ -32,7 +32,7 @@ curl -fsSL https://raw.githubusercontent.com/aviflombaum/maistro/main/scripts/in
 
 This command installs from source. In a pipe, choose **1** for Omakase or **2** to print the exact command for interactive configuration. Without a controlling terminal the script skips opening the app and leaves global instructions alone.
 
-Download the **arm64** DMG for Apple silicon or **x64** for Intel from [Releases](https://github.com/aviflombaum/maistro/releases/latest). These apps use ad hoc signing without Apple notarization. Verify the DMG against SHA256SUMS. If macOS blocks a trusted download on first launch, follow [Apple’s Open Anyway instructions](https://support.apple.com/en-us/102445).
+Download the **arm64** DMG for Apple silicon from [Releases](https://github.com/aviflombaum/maistro/releases/latest). These apps use ad hoc signing without Apple notarization. Verify the DMG against SHA256SUMS. If macOS blocks a trusted download on first launch, follow [Apple’s Open Anyway instructions](https://support.apple.com/en-us/102445).
 
 Drag mAIstro to Applications, eject the image and open the copied app. It includes the CLI and service. Put `~/.local/bin` first on PATH for direct installs. Use **Check for Updates…** in the app. [Homebrew](docs/homebrew.md) and [release verification](docs/distribution.md) describe the candidate rollout.
 
@@ -179,7 +179,7 @@ Minimal local config lives at `~/.config/maistro/config.json` (created automatic
 
 ## 📋 Prerequisites
 
-- **macOS 13+** (Ventura or newer; Xcode Command Line Tools for building `mAIstro.app`)
+- **Apple silicon Mac running macOS 13+** (Ventura or newer; Xcode Command Line Tools for building `mAIstro.app`)
 - **[Ghostty](https://ghostty.org)** (1.3+ on macOS with AppleScript enabled, default) and/or **[`cmux`](https://cmux.dev)** (for Live Agents sidebar, pane focus, and prompt dispatch)
 - **[Bun](https://bun.sh)** (`>= 1.2`)
 
