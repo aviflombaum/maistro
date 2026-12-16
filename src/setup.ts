@@ -141,8 +141,8 @@ function checkPlatform(): DoctorCheck[] {
     ? Bun.spawnSync(["/usr/bin/sw_vers", "-productVersion"]).stdout.toString().trim()
     : process.platform;
   return [
-    { name: "macOS", status: parseInt(version, 10) >= 13 ? "ok" : "fail", detail: version + " (requires macOS 13+)" },
-    { name: "Bun", status: Bun.semver.satisfies(Bun.version, ">=1.2.0") ? "ok" : "fail", detail: Bun.version + " (requires 1.2+)" },
+    { name: "macOS", status: parseInt(version, 10) >= 26 ? "ok" : "fail", detail: version + " (requires macOS 26+)" },
+    { name: "Bun", status: Bun.semver.satisfies(Bun.version, ">=1.4.0") ? "ok" : "fail", detail: Bun.version + " (requires 1.4+)" },
   ];
 }
 
