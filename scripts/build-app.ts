@@ -27,7 +27,15 @@ const APP_BUNDLE = join(DIST_DIR, `${APP_NAME}.app`);
 const INSTALL_DIR = join(homedir(), "Applications");
 const INSTALL_TARGET = join(INSTALL_DIR, `${APP_NAME}.app`);
 
+const standalone = process.argv.includes("--standalone");
+const sparkle = process.env.SPARKLE_PUBLIC_KEY;
+const buildNumber = process.env.BUILD_NUMBER || VERSION;
+if (!/^\d+(\.\d+){0,2}$/.test(buildNumber)) throw Error("Invalid build number");
+if (sparkle && (!standalone || !/^[A-Za-z0-9+/]{43}=$/.test(sparkle))) throw Error("Invalid Sparkle configuration");
 const shouldInstall = process.argv.includes("--install");
+if (shouldInstall && (standalone || existsSync(join(INSTALL_TARGET, "Contents/MacOS/maistro-cli")))) {
+  throw Error("Install packaged apps by copying the DMG. Move an existing packaged copy before installing a development build.");
+}
 const skipRelaunch = process.argv.includes("--no-relaunch");
 
 function findRunningAppPids(): number[] {
@@ -97,7 +105,11 @@ function buildInfoPlist(): string {
   <key>CFBundleShortVersionString</key>
   <string>${VERSION}</string>
   <key>CFBundleVersion</key>
-  <string>${VERSION}</string>
+  <string>${buildNumber}</string>
+  ${sparkle ? `<key>SUFeedURL</key>
+  <string>https://github.com/aviflombaum/maistro/releases/latest/download/appcast-${process.arch}.xml</string>
+  <key>SUPublicEDKey</key><string>${sparkle}</string>
+  <key>SUAllowsAutomaticUpdates</key><false/>` : ""}
   <key>LSMinimumSystemVersion</key>
   <string>13.0</string>
   <key>NSHighResolutionCapable</key>
@@ -222,6 +234,8 @@ async function main() {
       "-O",
       "-target",
       `${process.arch === "arm64" ? "arm64" : "x86_64"}-apple-macosx13.0`,
+      ...(sparkle ? ["-F", join(DIST_DIR, "sparkle"), "-framework", "Sparkle",
+        "-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"] : []),
       "-parse-as-library",
       SWIFT_SRC,
       "-o",
@@ -241,8 +255,23 @@ async function main() {
     console.log("[build:app] Generated AppIcon.icns from ui/assets/favicon.svg");
   }
 
+  if (standalone) {
+    for (const [name, entry] of [["maistro-cli", "bin/maistro.ts"], ["maistro-daemon", "src/daemon.ts"]] as const) {
+      const output = join(macosDir, name);
+      run([process.execPath, "build", "--compile", join(ROOT, entry), "--outfile", output,
+        "--define", "process.env.MAISTRO_BUILD_ID=" + JSON.stringify(process.env.GITHUB_SHA || "local")], name);
+      run(["codesign", "--force", "--sign", "-", output], name);
+    }
+    for (const asset of ["dist/ui", "skill", "starter-skills"]) {
+      cpSync(join(ROOT, asset), join(resourcesDir, asset), { recursive: true });
+    }
+    if (sparkle) {
+      run(["ditto", join(DIST_DIR, "sparkle/Sparkle.framework"), join(contentsDir, "Frameworks/Sparkle.framework")], "Sparkle");
+    }
+  }
+
   // Ad-hoc sign so LaunchServices registers maistro:// URL scheme cleanly
-  run(["/usr/bin/codesign", "--force", "--deep", "--sign", "-", APP_BUNDLE], "codesign");
+  run(["/usr/bin/codesign", "--force", "--sign", "-", APP_BUNDLE], "codesign");
   console.log(`[build:app] Built ${APP_BUNDLE}`);
 
   if (shouldInstall) {

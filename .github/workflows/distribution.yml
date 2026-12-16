@@ -1,0 +1,115 @@
+name: macOS distribution
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  BUN_VERSION: 1.4.5
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        os: [macos-15, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - run: bun install --frozen-lockfile
+      - run: bun run build:ui
+      - run: bash scripts/sparkle.sh
+      - run: bun run build:app --standalone
+        env:
+          # Public placeholder for unsigned PR builds only.
+          SPARKLE_PUBLIC_KEY: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+      - run: bash scripts/dmg.sh
+      - run: bash scripts/smoke-dmg.sh dist/*.dmg
+      - run: bash scripts/runner-install.sh
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.10
+      - run: bun test tests/install.test.ts
+
+  sign:
+    if: github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    environment: macos-release
+    strategy:
+      matrix:
+        os: [macos-15, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - run: |
+          test "$GITHUB_REF_NAME" = "v$(bun -p 'require("./package.json").version')"
+          bun install --frozen-lockfile
+          bun run build:ui
+          bash scripts/sparkle.sh
+          test -n "$SPARKLE_PUBLIC_KEY"
+          bun run build:app --standalone
+        env:
+          SPARKLE_PUBLIC_KEY: ${{ vars.SPARKLE_PUBLIC_KEY }}
+          BUILD_NUMBER: ${{ github.run_number }}
+      - run: bash scripts/sign-release.sh
+        env:
+          DEVELOPER_ID: ${{ vars.DEVELOPER_ID }}
+          TEAM_ID: ${{ vars.TEAM_ID }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          NOTARY_PASSWORD: ${{ secrets.NOTARY_PASSWORD }}
+          CERTIFICATE_BASE64: ${{ secrets.CERTIFICATE_BASE64 }}
+          CERTIFICATE_PASSWORD: ${{ secrets.CERTIFICATE_PASSWORD }}
+          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: signed-${{ matrix.os }}
+          path: release/
+
+  verify:
+    needs: sign
+    strategy:
+      matrix:
+        os: [macos-15, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: signed-${{ matrix.os }}
+          path: release
+      - run: |
+          xcrun stapler validate release/*.dmg
+          bash scripts/smoke-dmg.sh release/*.dmg
+
+  assemble:
+    needs: verify
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: signed-*
+          merge-multiple: true
+          path: release
+      - run: |
+          bun scripts/cask.ts release > release/maistro.rb
+          sed "s/^SOURCE_REVISION=''$/SOURCE_REVISION='$GITHUB_SHA'/" scripts/install.sh > release/install.sh
+          cd release
+          shasum -a 256 *.dmg *.xml *.rb *.sh > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-candidate
+          path: release/

@@ -1,3 +1,4 @@
+import { packaged } from "./runtime.ts";
 import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -139,7 +140,7 @@ export async function runDoctor(opts: { port: number; launchdPlist: string; stri
   );
 
   // 4. swiftc (for mAIstro.app)
-  const swiftc = process.env.MAISTRO_BROWSER === "1" ? "Browser mode (skipped)" : swiftCompiler();
+  const swiftc = packaged ? "Prebuilt" : process.env.MAISTRO_BROWSER === "1" ? "Browser mode (skipped)" : swiftCompiler();
   checks.push(
     swiftc
       ? { name: "swiftc", status: "ok", detail: swiftc }
@@ -286,7 +287,7 @@ export async function runSetup(opts: {
 
   const currentCfg = loadConfig();
   const hasCmux = Boolean(getCmuxBin());
-  const hasSwiftc = process.env.MAISTRO_BROWSER !== "1" && Boolean(swiftCompiler());
+  const hasSwiftc = !packaged && process.env.MAISTRO_BROWSER !== "1" && Boolean(swiftCompiler());
   const hasClaude = Boolean(getClaudeBin());
   const hasCodex = Boolean(getCodexBin());
 
@@ -325,13 +326,14 @@ export async function runSetup(opts: {
       console.log("    1) Omakase (Recommended) — Daemon + mAIstro.app + skills + welcome screen");
       console.log("    2) Configure             — Pick each component & customize settings\n");
       const choice = await ask("Style (1 or 2)", "1");
+      if (choice !== "1" && choice !== "2") throw new Error("Expected 1 or 2. Run maistro setup to resume.");
       mode = choice === "2" ? "configure" : "omakase";
 
       if (mode === "omakase" && promptTargets.length > 0 && !opts.noPromptRouting && opts.promptRouting === undefined) {
         const labels = promptTargets.map((t) => t.file.replace(homedir(), "~")).join(", ");
         doPromptRouting = await askYesNo(
           `Add opt-in mAIstro routing snippet to global agent instructions (${labels})?`,
-          true,
+          false,
         );
       }
 
@@ -353,7 +355,7 @@ export async function runSetup(opts: {
           const labels = promptTargets.map((t) => t.file.replace(homedir(), "~")).join(", ");
           doPromptRouting = await askYesNo(
             `Add proactive mAIstro routing snippet to global prompts (${labels})?`,
-            true,
+            false,
           );
         }
         const extraRaw = await ask(
@@ -375,7 +377,7 @@ export async function runSetup(opts: {
   const plan = [
     `config ${CONFIG_PATH}`,
     `${doDaemon ? "LaunchAgent" : "session daemon"} on port ${opts.port}`,
-    doNativeApp ? "native app" : "browser",
+    packaged || doNativeApp ? "native app" : "browser",
     doCoreSkill && "core skill",
     doStarterSkills && "starter skills",
     doPromptRouting && "prompt routing",
@@ -387,18 +389,20 @@ export async function runSetup(opts: {
     return;
   }
   const issues: string[] = [];
-  if (!hasSwiftc && process.env.MAISTRO_BROWSER !== "1") issues.push("Swift unavailable. Install Xcode Command Line Tools and rerun maistro setup.");
-  saveConfig({ userName, extraSkillDirs, port: opts.port });
+  if (!packaged && !hasSwiftc && process.env.MAISTRO_BROWSER !== "1") issues.push("Swift unavailable. Install Xcode Command Line Tools and rerun maistro setup.");
+  if (!packaged || mode === "configure" || !existsSync(CONFIG_PATH)) saveConfig({ userName, extraSkillDirs, port: opts.port });
   console.log(`  ✓ Saved config -> ${CONFIG_PATH}`);
 
-  // 2. Build fresh UI bundle so setup / post-pull reruns never serve stale assets
-  console.log("  • Building UI bundle...");
-  const uiRes = Bun.spawnSync([process.execPath, "run", "build:ui"], {
-    cwd: opts.repoRoot,
-    stdout: "inherit",
-    stderr: "inherit",
-  });
-  if (uiRes.exitCode !== 0) throw new Error("UI build failed. Run bun run build:ui, then retry maistro setup.");
+  if (!packaged) {
+    // 2. Build fresh UI bundle so setup / post-pull reruns never serve stale assets
+    console.log("  • Building UI bundle...");
+    const uiRes = Bun.spawnSync([process.execPath, "run", "build:ui"], {
+      cwd: opts.repoRoot,
+      stdout: "inherit",
+      stderr: "inherit",
+    });
+    if (uiRes.exitCode !== 0) throw new Error("UI build failed. Run bun run build:ui, then retry maistro setup.");
+  }
 
   // 3. Daemon LaunchAgent
   try {

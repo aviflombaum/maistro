@@ -25,15 +25,19 @@ Stop reading walls of terminal Markdown or answering 5-part CLI prompts. Coding 
 ## ⚡ 60-Second Omakase Install
 
 ```bash
-curl -fsSL https://maistro.avi.nyc/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/aviflombaum/maistro/main/scripts/install.sh | bash
 ```
+
+This command installs from source. In a pipe, choose **1** for Omakase or **2** to print the exact command for interactive configuration. Without a controlling terminal the script skips opening the app and leaves global instructions alone.
+
+For the packaged route, use the matching signed DMG **when available** on [Releases](https://github.com/aviflombaum/maistro/releases). Drag mAIstro to Applications, eject the image and open the copied app. It includes the CLI and service. Put `~/.local/bin` first on PATH for direct installs. Use **Check for Updates…** in the app. [Homebrew](docs/homebrew.md) and [release verification](docs/distribution.md) describe the candidate rollout.
 
 Prefer to clone and inspect first?
 
 ```bash
 git clone https://github.com/aviflombaum/maistro.git
 cd maistro
-bun install && bun run build:ui && bun link
+bun install --frozen-lockfile && bun link
 maistro setup
 ```
 

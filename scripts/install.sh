@@ -7,6 +7,9 @@ set -euo pipefail
 REPO_URL="${MAISTRO_REPO_URL:-https://github.com/aviflombaum/maistro.git}"
 INSTALL_DIR="${MAISTRO_INSTALL_DIR:-$HOME/.local/share/maistro}"
 
+# The release job stamps the exact tested source commit here.
+SOURCE_REVISION=''
+
 RED='\033[0;31m'
 GREEN='\033[0;32m'
 YELLOW='\033[0;33m'
@@ -49,92 +52,82 @@ export PATH="$BUN_INSTALL/bin:$PATH"
 
 if ! command -v bun >/dev/null 2>&1; then
   warn "Bun is not installed."
-  SHOULD_INSTALL_BUN="y"
-  if [[ -r /dev/tty ]]; then
+  if ( : </dev/tty ) 2>/dev/null; then
     printf "  Install Bun now via https://bun.sh/install? [Y/n] "
-    read -r reply </dev/tty || reply="y"
-    case "${reply:-y}" in
-      [Nn]*) SHOULD_INSTALL_BUN="n" ;;
+    read -r reply </dev/tty || fail "Cancelled before installing Bun."
+    case "$reply" in
+      ""|[Yy]|[Yy][Ee][Ss]) ;;
+      *) fail "Install Bun from https://bun.sh and re-run." ;;
     esac
   fi
-
-  if [[ "$SHOULD_INSTALL_BUN" == "y" ]]; then
-    info "Installing Bun..."
-    curl -fsSL https://bun.sh/install | bash
-    export PATH="$BUN_INSTALL/bin:$PATH"
-    command -v bun >/dev/null 2>&1 || fail "Bun installed but 'bun' is still not on PATH. Open a new shell and re-run."
-    ok "Bun installed ($(bun --version))"
-  else
-    fail "Bun is required to run mAIstro. Install from https://bun.sh and re-run."
-  fi
-else
-  ok "Bun detected ($(bun --version))"
+  info "Installing Bun..."
+  curl -fsSL https://bun.sh/install | bash
+  command -v bun >/dev/null 2>&1 || fail "Bun is missing from PATH. Open a new shell and re-run."
 fi
+ok "Bun detected ($(bun --version))"
 
-# 5. Clone or fast-forward update repository
+# 5. Update only a clean, managed checkout. Never discard local commits.
 mkdir -p "$(dirname "$INSTALL_DIR")"
-if [[ -d "$INSTALL_DIR/.git" ]]; then
-  info "Updating existing mAIstro installation in $INSTALL_DIR..."
-  git -C "$INSTALL_DIR" fetch --quiet origin
-  git -C "$INSTALL_DIR" pull --ff-only origin main || fail "Could not fast-forward $INSTALL_DIR. Resolve local changes and re-run."
-  ok "Updated to $(git -C "$INSTALL_DIR" rev-parse --short HEAD)"
-else
-  if [[ -e "$INSTALL_DIR" ]]; then
-    fail "$INSTALL_DIR exists and is not a git repository. Move or remove it and re-run."
-  fi
+if [[ ! -e "$INSTALL_DIR" ]]; then
   info "Cloning mAIstro into $INSTALL_DIR..."
-  git clone --depth 1 "$REPO_URL" "$INSTALL_DIR"
-  ok "Cloned to $INSTALL_DIR"
+  git clone --no-checkout --branch main "$REPO_URL" "$INSTALL_DIR"
+  git -C "$INSTALL_DIR" checkout -B main "${SOURCE_REVISION:-origin/main}"
+else
+  [[ -d "$INSTALL_DIR/.git" ]] || fail "$INSTALL_DIR exists and is not a repository."
+  cd "$INSTALL_DIR"
+  [[ "$(git remote get-url origin)" == "$REPO_URL" ]] || fail "Unexpected origin in $INSTALL_DIR."
+  [[ "$(git symbolic-ref --short HEAD)" == main ]] || fail "Switch $INSTALL_DIR to main before updating."
+  [[ -z "$(git status --porcelain)" ]] || fail "Resolve local changes in $INSTALL_DIR first."
+  info "Updating mAIstro in $INSTALL_DIR..."
+  git fetch origin main
+  target="${SOURCE_REVISION:-FETCH_HEAD}"
+  git merge-base --is-ancestor HEAD "$target" || fail "Cannot fast-forward $INSTALL_DIR to $target."
+  git merge --ff-only "$target"
+  cd - >/dev/null
 fi
-
-# 6. Install dependencies, link CLI, and build UI
-info "Installing dependencies and building UI..."
 cd "$INSTALL_DIR"
-bun install
+ok "Source $(git rev-parse --short HEAD)"
+
+# 6. Setup builds the UI once, including when Configure is completed later.
+info "Installing dependencies and linking CLI..."
+bun install --frozen-lockfile
 bun link
-bun run build:ui
-LINKED_BIN="$(command -v maistro || echo "$BUN_INSTALL/bin/maistro")"
-ok "CLI linked ($LINKED_BIN) and UI built"
-
-# 7. Run interactive setup (Omakase or Configure)
-# Avoid passing `</dev/tty` into Bun (`node:readline` over redirected `/dev/tty` hits a Bun kqueue EINVAL stall on macOS after ~350ms).
-info "Launching maistro setup..."
-SETUP_ARGS=()
-if [[ ! -t 0 ]]; then
-  if [[ -r /dev/tty ]]; then
-    printf "\n  Choose setup style:\n"
-    printf "    1) Omakase (Recommended) — Daemon + mAIstro.app + skills + welcome screen\n"
-    printf "    2) Configure             — Run 'maistro setup' interactively right after install\n\n"
-    printf "  Style (1 or 2) [1]: "
-    read -r style_choice </dev/tty || style_choice="1"
-    if [[ "${style_choice:-1}" == "2" ]]; then
-      printf "\n  Run ${CYAN}maistro setup${RESET} directly in your terminal to customize each option.\n"
-      SETUP_ARGS=("--skip")
-    else
-      SETUP_ARGS=("--omakase")
-      printf "  Add opt-in mAIstro routing snippet to global agent instructions (~/.claude, ~/.codex, ~/.gemini)? (Y/n): "
-      read -r route_choice </dev/tty || route_choice="y"
-      case "${route_choice:-y}" in
-        [Nn]*) SETUP_ARGS+=("--no-prompt-routing") ;;
-        *) SETUP_ARGS+=("--prompt-routing") ;;
-      esac
-    fi
-  else
-    SETUP_ARGS=("--omakase" "--no-open")
-  fi
+LINKED_BIN="$BUN_INSTALL/bin/maistro"
+[[ -x "$LINKED_BIN" && "$LINKED_BIN" -ef bin/maistro.ts ]] || fail "Check the CLI link at $LINKED_BIN."
+ok "CLI linked ($LINKED_BIN)"
+if [[ "$(PATH="$ORIGINAL_PATH" command -v maistro || true)" != "$LINKED_BIN" ]]; then
+  warn "Your shell may not find this maistro first. Run:"
+  printf '  export PATH=%q:"$PATH"\n' "$BUN_INSTALL/bin"
 fi
 
-if [[ "${SETUP_ARGS[0]:-}" != "--skip" ]]; then
-  "$LINKED_BIN" setup "${SETUP_ARGS[@]}"
+# 7. Bun readline can stall when stdin is redirected from /dev/tty on macOS.
+# Only Bash reads the controlling terminal during a piped install.
+if [[ -t 0 ]]; then
+  "$LINKED_BIN" setup
+elif ( : </dev/tty ) 2>/dev/null; then
+  printf "\n  Choose setup style:\n"
+  printf "    1) Omakase (Recommended) — Daemon + mAIstro.app + skills + welcome screen\n"
+  printf "    2) Configure — Customize later in your terminal\n"
+  printf "  Style (1 or 2) [1]: "
+  read -r style_choice </dev/tty || fail "Setup cancelled. Run maistro setup to resume."
+  case "$style_choice" in
+    ""|1) ;;
+    2)
+      printf '\n  Setup pending. Run this in your terminal to customize each option:\n  %q setup\n' "$LINKED_BIN"
+      exit 0 ;;
+    *) fail "Expected 1 or 2. Run maistro setup to resume." ;;
+  esac
+  printf "  Add mAIstro routing to global agent instructions (~/.claude, ~/.codex, ~/.gemini)? [y/N] "
+  read -r route_choice </dev/tty || fail "Setup cancelled. Run maistro setup to resume."
+  case "$route_choice" in
+    [Yy]|[Yy][Ee][Ss]) routing=--prompt-routing ;;
+    ""|[Nn]|[Nn][Oo]) routing=--no-prompt-routing ;;
+    *) fail "Expected yes or no. Run maistro setup to resume." ;;
+  esac
+  "$LINKED_BIN" setup --omakase "$routing"
+else
+  info "No terminal. Using Omakase without opening the UI or editing global prompts."
+  "$LINKED_BIN" setup --omakase --no-open --no-prompt-routing
 fi
-
-LINKED_DIR="$(dirname "$LINKED_BIN")"
-case ":$ORIGINAL_PATH:" in
-  *":$LINKED_DIR:"*) ;;
-  *)
-    warn "Note: $LINKED_DIR is not in your current shell PATH yet."
-    warn "Open a new terminal (or run: export PATH=\"$LINKED_DIR:\$PATH\") before running 'maistro'."
-    ;;
-esac
 
 printf "\n${GREEN}${BOLD}Done!${RESET} Run ${CYAN}maistro doctor${RESET} anytime to verify your daemon, LaunchAgent, and cmux bridge.\n\n"
