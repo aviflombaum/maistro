@@ -14,10 +14,12 @@ import {
   Hash,
   Hourglass,
   Inbox,
+  Info,
   Layers,
   Moon,
   PanelLeftClose,
   PanelLeftOpen,
+  RefreshCw,
   Search,
   Sparkles,
   Star,
@@ -31,7 +33,7 @@ import {
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { LiveAgentSession, NotificationEvent, WorkspaceSummary } from "../../src/types.ts";
-import { formatRelativeTime, isModifiedClick } from "../lib/helpers.ts";
+import { formatRelativeTime, isModifiedClick, nativeUpdater } from "../lib/helpers.ts";
 import { cn } from "../lib/utils.ts";
 import { focusCmuxTarget, type WsConnectionStatus } from "../lib/ws.ts";
 import { Badge } from "./ui/badge.tsx";
@@ -418,6 +420,7 @@ export function Sidebar({
             </TooltipTrigger>
             <TooltipContent side="right">Switch to {theme === "dark" ? "light" : "dark"}</TooltipContent>
           </Tooltip>
+          <VersionPopover version={version} compact />
           <Tooltip>
             <TooltipTrigger asChild>
               <span className={cn("my-1 size-2 rounded-full", wsDotClass)} />
@@ -433,19 +436,19 @@ export function Sidebar({
     <aside className="flex h-full w-[232px] shrink-0 flex-col border-r border-border bg-sidebar text-sidebar-foreground">
       {/* Brand header */}
       <div className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-border px-3">
-        <a
-          href="/inbox"
-          onClick={handleLink("/inbox")}
-          className="flex items-center gap-2 min-w-0 group"
-        >
-          <MaistroLogo className="size-6 shrink-0" />
-          <span className="truncate text-sm font-semibold tracking-tight text-foreground">
-            m<span className="text-primary">AI</span>stro
-          </span>
-          <span className="rounded bg-muted px-1 py-0.5 font-mono text-[10px] text-muted-foreground">
-            v{version.split(".").slice(0, 2).join(".")}
-          </span>
-        </a>
+        <div className="flex min-w-0 items-center gap-2">
+          <a
+            href="/inbox"
+            onClick={handleLink("/inbox")}
+            className="flex items-center gap-2 min-w-0 group"
+          >
+            <MaistroLogo className="size-6 shrink-0" />
+            <span className="truncate text-sm font-semibold tracking-tight text-foreground">
+              m<span className="text-primary">AI</span>stro
+            </span>
+          </a>
+          <VersionPopover version={version} />
+        </div>
         <Button
           variant="ghost"
           size="icon-xs"
@@ -913,6 +916,90 @@ export function Sidebar({
         </div>
       </div>
     </aside>
+  );
+}
+
+function VersionPopover({ version, compact = false }: { version: string; compact?: boolean }) {
+  const [open, setOpen] = useState(false);
+  const updater = nativeUpdater();
+  const nativeShell = typeof document !== "undefined" && document.documentElement.dataset.maistroNative === "1";
+
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <PopoverTrigger asChild>
+            {compact ? (
+              <Button variant="ghost" size="icon-sm" aria-label={`mAIstro v${version}, version and updates`}>
+                <Info className="size-3.5" />
+              </Button>
+            ) : (
+              <button
+                type="button"
+                aria-label={`mAIstro v${version}, version and updates`}
+                className="shrink-0 cursor-pointer rounded bg-muted px-1 py-0.5 font-mono text-[10px] text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60 data-[state=open]:bg-accent data-[state=open]:text-foreground"
+              >
+                v{version}
+              </button>
+            )}
+          </PopoverTrigger>
+        </TooltipTrigger>
+        <TooltipContent side={compact ? "right" : "bottom"}>
+          {compact ? `mAIstro v${version}` : "Version and updates"}
+        </TooltipContent>
+      </Tooltip>
+
+      <PopoverContent
+        side={compact ? "right" : "bottom"}
+        align={compact ? "end" : "start"}
+        sideOffset={8}
+        className="w-64 p-0 shadow-lg"
+      >
+        <div className="flex items-center justify-between gap-2 border-b border-border px-3 py-2">
+          <span className="text-xs font-semibold text-foreground">
+            m<span className="text-primary">AI</span>stro
+          </span>
+          <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+            v{version}
+          </span>
+        </div>
+        {updater ? (
+          <div className="p-2.5">
+            <Button
+              variant="outline"
+              size="sm"
+              className="w-full"
+              onClick={() => {
+                updater.postMessage({});
+                setOpen(false);
+              }}
+            >
+              <RefreshCw className="size-3.5" />
+              Check for Updates…
+            </Button>
+          </div>
+        ) : (
+          <div className="flex flex-col gap-2 px-3 py-2.5 text-[11px] text-muted-foreground">
+            <span className="font-semibold text-foreground">Check for updates</span>
+            <div className="flex flex-col gap-1">
+              <span>Source install: update the checkout, then run</span>
+              <code className="rounded border border-border bg-muted px-1.5 py-1 font-mono text-[10px] text-foreground select-all">
+                maistro upgrade
+              </code>
+            </div>
+            <div className="flex flex-col gap-1">
+              <span>Homebrew cask</span>
+              <code className="rounded border border-border bg-muted px-1.5 py-1 font-mono text-[10px] text-foreground select-all">
+                brew upgrade --cask maistro
+              </code>
+            </div>
+            {!nativeShell && (
+              <span>Downloaded Mac app: choose Check for Updates… in the mAIstro menu.</span>
+            )}
+          </div>
+        )}
+      </PopoverContent>
+    </Popover>
   );
 }
 

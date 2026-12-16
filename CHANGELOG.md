@@ -4,21 +4,41 @@ All notable changes to **mAIstro** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.2] - 2026-12-16
+
+### Added
+
+- **Check for Updates in the inbox:** Click the version badge in the sidebar to open a version and updates popover. In the packaged Mac app it offers **Check for Updates…**, which runs the same Sparkle check as the menu item. In a browser tab or a source build it lists the matching command instead: `maistro upgrade` for a source install or `brew upgrade --cask maistro` for a Homebrew cask. The inbox itself makes no network request.
+
+### Changed
+
+- The sidebar shows the full version, such as `v1.3.2`, instead of hiding the patch number.
+
+## [1.3.1] - 2026-12-16
+
+### Added
+
+- **First-class Rex terminal support & converged `TerminalAdapter` layer:** Detect Rex (`REX_BLOCK` / `TERM_PROGRAM=rex`) via `rex whoami --autostart=false`, discover live agents natively via `block.process` and OSC 7501 `program_status` (working/waiting/running) with zero `ps`/TTY scraping, jump directly to Rex panes (`session.focus_block` + macOS client `session.select`), and dispatch atomic `maistro claim` prompts via `block.event` paste + `rex send-key enter`. Converged `cmux`, `ghostty`, and `rex` behind a lightweight `TerminalAdapter` registry in `src/terminals/`. [#14](https://github.com/aviflombaum/maistro/pull/14)
+- Terminal adapter guide covering Ghostty, Rex and `cmux` in [docs/terminal-adapters.md](https://github.com/aviflombaum/maistro/blob/main/docs/terminal-adapters.md). [#15](https://github.com/aviflombaum/maistro/pull/15)
+
+### Changed
+
+- `maistro setup`, `maistro doctor`, and `scripts/install.sh` now recognize **Ghostty**, **Rex**, and **`cmux`** (or any combination side-by-side) for Live Agents & dispatch instead of requiring `cmux` alone. [#14](https://github.com/aviflombaum/maistro/pull/14)
+
 ## [1.3.0] - 2026-12-16
 
 ### Added
 
-- **First-class Rex terminal support & converged `TerminalAdapter` layer:** Detect Rex (`REX_BLOCK` / `TERM_PROGRAM=rex`) via `rex whoami --autostart=false`, discover live agents natively via `block.process` and OSC 7501 `program_status` (working/waiting/running) with zero `ps`/TTY scraping, jump directly to Rex panes (`session.focus_block` + macOS client `session.select`), and dispatch atomic `maistro claim` prompts via `block.event` paste + `rex send-key enter`. Converged `cmux`, `ghostty`, and `rex` behind a lightweight `TerminalAdapter` registry in `src/terminals/`.
 - **First-class Ghostty terminal support:** Detect Ghostty (`TERM_PROGRAM=ghostty` / `GHOSTTY_SURFACE_ID`) via ancestor-TTY matching against Ghostty's native macOS AppleScript/JXA dictionary (`Ghostty.sdef`), discover live CLI agents (`agy`, `claude`, `codex`, `opencode`, `pi`) in Ghostty tabs alongside `cmux`, jump directly to Ghostty panes from the Live Agents sidebar and screen header, and dispatch execute/Q&A/artifact wake commands (`maistro claim <jobId>`) via native `input text` + `send key "enter"` with shell-only pane protection. [#12](https://github.com/aviflombaum/maistro/pull/12)
 
 ### Changed
 
 - Share optional Claude, Codex and Antigravity delegates across harnesses. Setup refreshes managed copies while preserving personal edits. Claude delegation defaults to Opus and all three skills ask agents to report the actual model. [#11](https://github.com/aviflombaum/maistro/pull/11)
-- `maistro setup`, `maistro doctor`, and `scripts/install.sh` now recognize **Ghostty**, **Rex**, and **`cmux`** (or any combination side-by-side) for Live Agents & dispatch instead of requiring `cmux` alone. [#12](https://github.com/aviflombaum/maistro/pull/12)
+- `maistro setup`, `maistro doctor`, and `scripts/install.sh` now recognize either **Ghostty** or **`cmux`** (or both side-by-side) for Live Agents & dispatch instead of requiring `cmux` alone. [#12](https://github.com/aviflombaum/maistro/pull/12)
 
 ### Removed
 
-- Dropped Intel (`x64`) macOS DMG, Sparkle appcast, and Homebrew cask builds — packaged releases now target Apple silicon (`arm64`) Macs exclusively.
+- Dropped Intel (`x64`) macOS DMG, Sparkle appcast, and Homebrew cask builds — packaged releases now target Apple silicon (`arm64`) Macs exclusively. [#13](https://github.com/aviflombaum/maistro/pull/13)
 
 ## [1.2.1] - 2026-12-16
 

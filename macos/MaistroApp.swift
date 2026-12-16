@@ -499,6 +499,12 @@ final class MaistroAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
         config.userContentController.addUserScript(bridgeScript)
         config.userContentController.add(self, name: "maistroTheme")
         config.userContentController.add(self, name: "maistroDrag")
+        #if canImport(Sparkle)
+        // The inbox shows its Check for Updates button only when this handler exists.
+        if updaterController != nil {
+            config.userContentController.add(self, name: "maistroUpdate")
+        }
+        #endif
 
         let container = NSView(frame: initialRect)
         container.autoresizingMask = [.width, .height]
@@ -559,6 +565,13 @@ final class MaistroAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
             }
             return
         }
+
+        #if canImport(Sparkle)
+        if message.name == "maistroUpdate" {
+            if message.frameInfo.isMainFrame { updaterController?.checkForUpdates(nil) }
+            return
+        }
+        #endif
 
         if message.name == "maistroDrag" {
             if let body = message.body as? [String: Any], (body["clicks"] as? Int) == 2 {
