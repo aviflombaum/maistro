@@ -35,14 +35,26 @@ if ! command -v git >/dev/null 2>&1; then
   fail "git is required. Install Xcode Command Line Tools with: xcode-select --install"
 fi
 
-# 3. cmux prerequisite check (required by `maistro doctor`, allow install now if installing cmux next)
+# 3. Supported terminal check (Ghostty or cmux)
 CMUX_BIN="/Applications/cmux.app/Contents/Resources/bin/cmux"
+GHOSTTY_BIN="/Applications/Ghostty.app/Contents/MacOS/ghostty"
+HAS_CMUX=0
+HAS_GHOSTTY=0
 if [[ -x "$CMUX_BIN" ]] || command -v cmux >/dev/null 2>&1; then
+  HAS_CMUX=1
+fi
+if [[ -x "$GHOSTTY_BIN" ]] || command -v ghostty >/dev/null 2>&1; then
+  HAS_GHOSTTY=1
+fi
+if [[ "$HAS_GHOSTTY" -eq 1 && "$HAS_CMUX" -eq 1 ]]; then
+  ok "Ghostty and cmux detected"
+elif [[ "$HAS_GHOSTTY" -eq 1 ]]; then
+  ok "Ghostty detected"
+elif [[ "$HAS_CMUX" -eq 1 ]]; then
   ok "cmux detected"
 else
-  warn "cmux prerequisite not found at /Applications/cmux.app."
-  warn "mAIstro is built for cmux (required by 'maistro doctor' for Live Agents & prompt dispatch)."
-  warn "Install cmux from https://cmux.dev before or right after completing setup."
+  warn "Neither Ghostty nor cmux was found in /Applications."
+  warn "Install Ghostty (https://ghostty.org) or cmux (https://cmux.dev) for Live Agents & prompt dispatch."
 fi
 
 # 4. bun check (install if missing)

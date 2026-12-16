@@ -423,12 +423,16 @@ function normalizeStarredItems(raw: readonly string[] | undefined): string[] {
 function normalizeProvenance(raw: ScreenProvenance | undefined): ScreenProvenance | undefined {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
   const out: ScreenProvenance = {};
-  const keys: Array<keyof ScreenProvenance> = [
+  const stringKeys: Array<Exclude<keyof ScreenProvenance, "terminal">> = [
     "cwd",
     "harness",
     "model",
     "effort",
     "sessionId",
+    "terminalWorkspaceId",
+    "terminalWorkspaceName",
+    "terminalTabId",
+    "terminalSurfaceId",
     "cmuxWorkspaceId",
     "cmuxWorkspaceName",
     "cmuxTabId",
@@ -436,7 +440,11 @@ function normalizeProvenance(raw: ScreenProvenance | undefined): ScreenProvenanc
     "cmuxSurfaceId",
   ];
   let hasAny = false;
-  for (const k of keys) {
+  if (raw.terminal === "cmux" || raw.terminal === "ghostty") {
+    out.terminal = raw.terminal;
+    hasAny = true;
+  }
+  for (const k of stringKeys) {
     const val = raw[k];
     if (typeof val === "string" && val.trim()) {
       out[k] = val.trim();
@@ -569,7 +577,10 @@ function mapDispatchJobRow(row: DispatchJobRow): DispatchJobRecord {
     ? parseJsonSafe<ScreenResponse | undefined>(row.response_json, undefined)
     : undefined;
   const dispatchedVia =
-    row.dispatched_via === "waiter" || row.dispatched_via === "cmux" || row.dispatched_via === "queued"
+    row.dispatched_via === "waiter" ||
+    row.dispatched_via === "cmux" ||
+    row.dispatched_via === "ghostty" ||
+    row.dispatched_via === "queued"
       ? row.dispatched_via
       : undefined;
 
@@ -1969,7 +1980,7 @@ export class PaletteStore {
     targetSessionId?: string;
     targetWorkspaceId?: string;
     targetSurfaceId?: string;
-    dispatchedVia?: "waiter" | "cmux" | "queued";
+    dispatchedVia?: "waiter" | "cmux" | "ghostty" | "queued";
     leaseExpiresAt?: number;
     lastError?: string;
   }): DispatchJobRecord {
@@ -2068,7 +2079,7 @@ export class PaletteStore {
     id: string,
     patch: {
       status?: DispatchJobStatus;
-      dispatchedVia?: "waiter" | "cmux" | "queued" | null;
+      dispatchedVia?: "waiter" | "cmux" | "ghostty" | "queued" | null;
       leaseExpiresAt?: number | null;
       incrementAttempts?: boolean;
       lastError?: string | null;

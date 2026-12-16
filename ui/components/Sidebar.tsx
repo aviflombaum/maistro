@@ -678,9 +678,19 @@ export function Sidebar({
             {sectionsOpen.liveAgents && liveAgents.map((agent) => {
               const href = `/agent/${encodeURIComponent(agent.sessionId)}`;
               const isActive = activeView === "agent" && activeAgentSessionId === agent.sessionId;
+              const provider = agent.provider ?? "cmux";
+              const providerLabel = provider === "ghostty" ? "Ghostty" : "cmux";
+              const dotClass =
+                agent.lifecycle === "waiting"
+                  ? "bg-amber-500 shadow-[0_0_6px_rgba(245,158,11,0.7)]"
+                  : agent.lifecycle === "working"
+                    ? "bg-emerald-400 animate-pulse shadow-[0_0_6px_rgba(16,185,129,0.85)]"
+                    : agent.selected
+                      ? "bg-emerald-500 shadow-[0_0_6px_rgba(16,185,129,0.7)]"
+                      : "bg-emerald-500/70";
               return (
                 <div
-                  key={`${agent.workspaceId}:${agent.surfaceId || agent.sessionId}`}
+                  key={`${provider}:${agent.workspaceId}:${agent.surfaceId || agent.sessionId}`}
                   className={cn(
                     "group flex items-center justify-between gap-1 rounded-md pr-1 text-xs transition-colors",
                     isActive
@@ -692,16 +702,9 @@ export function Sidebar({
                     href={href}
                     onClick={handleLink(href)}
                     className="flex min-w-0 flex-1 items-center gap-2 px-2 py-1.5 text-left"
-                    title={`Filter to ${agent.workspaceName} (${agent.displayName})${agent.cwd ? ` · ${agent.cwd}` : ""}`}
+                    title={`Filter to ${agent.workspaceName} (${agent.displayName} via ${providerLabel})${agent.cwd ? ` · ${agent.cwd}` : ""}`}
                   >
-                    <span
-                      className={cn(
-                        "size-2 shrink-0 rounded-full",
-                        agent.selected
-                          ? "bg-emerald-500 shadow-[0_0_6px_rgba(16,185,129,0.7)]"
-                          : "bg-emerald-500/70",
-                      )}
-                    />
+                    <span className={cn("size-2 shrink-0 rounded-full", dotClass)} />
                     <span className="min-w-0 flex-1 truncate font-medium text-foreground/90">
                       {agent.workspaceName}
                     </span>
@@ -715,15 +718,17 @@ export function Sidebar({
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation();
-                          void focusCmuxTarget(agent.workspaceId, agent.surfaceId);
+                          void focusCmuxTarget(agent.workspaceId, agent.surfaceId, provider);
                         }}
                         className="flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground opacity-60 transition-all hover:bg-primary/15 hover:text-primary group-hover:opacity-100 cursor-pointer"
-                        aria-label={`Jump to cmux ${agent.workspaceName}`}
+                        aria-label={`Jump to ${providerLabel} ${agent.workspaceName}`}
                       >
                         <Terminal className="size-3" />
                       </button>
                     </TooltipTrigger>
-                    <TooltipContent side="right">Jump to cmux: {agent.workspaceName}</TooltipContent>
+                    <TooltipContent side="right">
+                      Jump to {providerLabel}: {agent.workspaceName}
+                    </TooltipContent>
                   </Tooltip>
                 </div>
               );

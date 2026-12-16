@@ -68,8 +68,12 @@ const PRIO_RANK: Record<ItemPriority, number> = { p0: 0, p1: 1, p2: 2, p3: 3 };
 function getSessionKey(screen: ScreenRecord): string | null {
   const sid = screen.provenance?.sessionId;
   if (sid) return `sid:${sid}`;
-  const cmux = screen.provenance?.cmuxSurfaceId || screen.provenance?.cmuxWorkspaceId;
-  if (cmux) return `cmux:${cmux}`;
+  const surface =
+    screen.provenance?.terminalSurfaceId ||
+    screen.provenance?.terminalWorkspaceId ||
+    screen.provenance?.cmuxSurfaceId ||
+    screen.provenance?.cmuxWorkspaceId;
+  if (surface) return `${screen.provenance?.terminal ?? "cmux"}:${surface}`;
   const harness = getScreenHarness(screen);
   if (harness) return `h:${harness}:${screen.workspace}:${screen.branch || ""}`;
   return null;
@@ -978,7 +982,7 @@ export function ScreenList({
                   <div className="flex flex-wrap items-center gap-1">
                     {liveWorking && (
                       <span
-                        title={`${liveWorking.displayName || liveWorking.agent} actively working in cmux`}
+                        title={`${liveWorking.displayName || liveWorking.agent} actively working in ${liveWorking.provider === "ghostty" ? "Ghostty" : "cmux"}`}
                         className="inline-flex items-center gap-1 rounded bg-sky-500/12 px-1.5 py-0.5 font-sans text-[10px] font-medium text-sky-700 dark:text-sky-300"
                       >
                         <span className="size-1.5 rounded-full bg-sky-500 animate-pulse" />

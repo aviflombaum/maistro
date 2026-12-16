@@ -400,9 +400,19 @@ export function ScreenView({
   const starredItems = screen.starredItems ?? [];
   const starredSet = useMemo(() => new Set(starredItems), [starredItems]);
 
-  const hasCmuxTarget = Boolean(
-    screen.provenance?.cmuxWorkspaceId || screen.provenance?.cmuxSurfaceId,
-  );
+  const terminalProvider: "ghostty" | "cmux" | null =
+    screen.provenance?.terminal === "ghostty" &&
+    (screen.provenance?.terminalSurfaceId || screen.provenance?.terminalWorkspaceId)
+      ? "ghostty"
+      : screen.provenance?.cmuxWorkspaceId ||
+          screen.provenance?.cmuxSurfaceId ||
+          screen.provenance?.cmuxPanelId
+        ? "cmux"
+        : null;
+  const terminalLabel = terminalProvider === "ghostty" ? "Ghostty" : "cmux";
+  const terminalWorkspaceName =
+    screen.provenance?.terminalWorkspaceName || screen.provenance?.cmuxWorkspaceName;
+  const hasCmuxTarget = terminalProvider !== null;
   const canDispatchCmux = hasCmuxTarget;
   const isWaiterLive = screen.hasWaiter === true;
   const [, setWaiterGraceTick] = useState(0);
@@ -766,11 +776,12 @@ export function ScreenView({
             ? `Delivered ${itemIds.length} item${itemIds.length === 1 ? "" : "s"} to waiter — auto-falling back to cmux if unacknowledged`
             : `Started ${itemIds.length} item${itemIds.length === 1 ? "" : "s"} on waiting agent`,
         );
-      } else if (res.dispatched === "cmux") {
+      } else if (res.dispatched === "cmux" || res.dispatched === "ghostty") {
         setSelectedItems(new Set());
+        const targetLabel = res.dispatched === "ghostty" ? "Ghostty" : "cmux";
         showToast(
           "success",
-          `Started ${itemIds.length} item${itemIds.length === 1 ? "" : "s"} in cmux agent`,
+          `Started ${itemIds.length} item${itemIds.length === 1 ? "" : "s"} in ${targetLabel} agent`,
         );
       } else {
         setSelectedItems(new Set());
@@ -823,8 +834,9 @@ export function ScreenView({
       setResearchDrawerBlock(null);
       if (res.dispatched === "waiter") {
         showToast("success", "Research started on waiting agent");
-      } else if (res.dispatched === "cmux") {
-        showToast("success", "Research dispatched to cmux agent");
+      } else if (res.dispatched === "cmux" || res.dispatched === "ghostty") {
+        const targetLabel = res.dispatched === "ghostty" ? "Ghostty" : "cmux";
+        showToast("success", `Research dispatched to ${targetLabel} agent`);
       } else {
         const copied = res.prompt ? await copyToClipboard(res.prompt) : false;
         showToast(
@@ -870,8 +882,9 @@ export function ScreenView({
       setReviewDrawerBlock(null);
       if (res.dispatched === "waiter") {
         showToast("success", `Started ${payload.reviewer} review on waiting agent`);
-      } else if (res.dispatched === "cmux") {
-        showToast("success", `Dispatched ${payload.reviewer} review to cmux agent`);
+      } else if (res.dispatched === "cmux" || res.dispatched === "ghostty") {
+        const targetLabel = res.dispatched === "ghostty" ? "Ghostty" : "cmux";
+        showToast("success", `Dispatched ${payload.reviewer} review to ${targetLabel} agent`);
       } else {
         const copied = res.prompt ? await copyToClipboard(res.prompt) : false;
         showToast(
@@ -942,13 +955,13 @@ export function ScreenView({
       if (res.ok) {
         showToast(
           "success",
-          `Focused cmux${screen.provenance?.cmuxWorkspaceName ? ` · ${screen.provenance.cmuxWorkspaceName}` : ""}`,
+          `Focused ${terminalLabel}${terminalWorkspaceName ? ` · ${terminalWorkspaceName}` : ""}`,
         );
       } else {
         if (res.command) {
           await copyToClipboard(res.command);
         }
-        showToast("error", res.error || "Could not focus cmux panel");
+        showToast("error", res.error || `Could not focus ${terminalLabel} pane`);
       }
     } finally {
       setJumpingCmux(false);
@@ -967,8 +980,11 @@ export function ScreenView({
       }
       if (res.dispatched === "waiter") {
         showToast("success", `Requested ${label} from waiting agent`);
-      } else if (res.dispatched === "cmux") {
-        showToast("success", `Requested ${label} from live ${res.author || "cmux"} agent`);
+      } else if (res.dispatched === "cmux" || res.dispatched === "ghostty") {
+        showToast(
+          "success",
+          `Requested ${label} from live ${res.author || (res.dispatched === "ghostty" ? "Ghostty" : "cmux")} agent`,
+        );
       } else if (res.dispatched === "local" && res.screenId && res.workspace) {
         showToast("success", "Generated local git diff board");
         onNavigate(`/w/${encodeURIComponent(res.workspace)}/${encodeURIComponent(res.screenId)}`);
@@ -1264,14 +1280,12 @@ export function ScreenView({
                       className="h-8 gap-1.5 border-primary/30 bg-primary/8 px-2.5 text-xs font-medium text-primary hover:bg-primary/15"
                     >
                       <Terminal className="size-3.5 shrink-0" />
-                      <span>{jumpingCmux ? "Focusing…" : "cmux"}</span>
+                      <span>{jumpingCmux ? "Focusing…" : terminalLabel}</span>
                     </Button>
                   </TooltipTrigger>
                   <TooltipContent>
-                    Focus cmux panel
-                    {screen.provenance?.cmuxWorkspaceName
-                      ? ` (${screen.provenance.cmuxWorkspaceName})`
-                      : ""}
+                    Focus {terminalLabel} pane
+                    {terminalWorkspaceName ? ` (${terminalWorkspaceName})` : ""}
                   </TooltipContent>
                 </Tooltip>
               )}
@@ -1659,7 +1673,8 @@ export function ScreenView({
               {liveWorkingAgent && (
                 <span className="inline-flex items-center gap-1.5 rounded-full border border-sky-500/30 bg-sky-500/12 px-2 py-0.5 font-sans text-[10.5px] font-medium text-sky-700 dark:text-sky-300">
                   <span className="size-1.5 rounded-full bg-sky-500 animate-pulse shadow-[0_0_6px_rgba(14,165,233,0.8)]" />
-                  {liveWorkingAgent.displayName || liveWorkingAgent.agent} working in cmux
+                  {liveWorkingAgent.displayName || liveWorkingAgent.agent} working in{" "}
+                  {liveWorkingAgent.provider === "ghostty" ? "Ghostty" : "cmux"}
                 </span>
               )}
 
@@ -1947,7 +1962,7 @@ export function ScreenView({
                   <strong>
                     {queuedBlockedIds.length} item{queuedBlockedIds.length === 1 ? "" : "s"} queued
                   </strong>{" "}
-                  — {queuedBlockedReason || "No active waiter or cmux surface accepted the paste"} (prompt copied to clipboard).
+                  — {queuedBlockedReason || `No active waiter or ${terminalLabel} surface accepted the paste`} (prompt copied to clipboard).
                 </span>
               </span>
               {canDispatchCmux && (
@@ -2425,7 +2440,7 @@ export function ScreenView({
                                 {isWaiterLive
                                   ? "Execute this item now on waiting agent"
                                   : canDispatchCmux
-                                    ? "Dispatch this item to cmux"
+                                    ? `Dispatch this item to ${terminalLabel}`
                                     : "Queue & copy prompt for this item"}
                               </TooltipContent>
                             </Tooltip>
@@ -3094,7 +3109,7 @@ export function ScreenView({
                     <Terminal className="size-3.5" />
                     {submitting
                       ? "Dispatching…"
-                      : `Execute in cmux (${selectedItems.size}) ⚡`}
+                      : `Execute in ${terminalLabel} (${selectedItems.size}) ⚡`}
                   </>
                 ) : (
                   <>
