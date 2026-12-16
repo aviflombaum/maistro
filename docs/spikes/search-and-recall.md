@@ -94,6 +94,10 @@ No LLM step is needed for the query. The time phrases and filter tokens are rule
 
 Hit Cmd-K and type "the signing thing from last week". The top hit is the ticket, with the decision you made ("EdDSA, rotate yearly"), the merged PR, and the Codex thread that did it. One keystroke resumes that thread in the pane it used, with the ticket pinned beside it. A "Yesterday" lens rebuilds your day: tickets touched, decisions made, sessions run, PRs merged. Agents can ask too. `maistro recall "update signing"` gives an agent the past decisions and the reasons for them before it re-asks a question you already answered. All of it runs on device with a small model, in milliseconds.
 
+## Prior art added after the spike: QMD
+
+QMD is installed on the owner's Mac and is the closest prior art: hybrid BM25 and vector search with reranking over Markdown, one SQLite index, and an MCP server for agents [local: `qmd --help`, `qmd status`]. Two uses: read its design before building option 3, and as a zero-code stopgap, export tickets to Markdown and add the folder as a QMD collection.
+
 ## Not verified
 
 - Whether Bun's `setCustomSQLite` with a bundled dylib works inside the signed and notarized app, and its effect on WAL and performance. Bun picks Apple's build partly for speed [src].
