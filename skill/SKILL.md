@@ -1,10 +1,10 @@
 ---
 name: maistro
-version: 1.3.2
+version: 1.4.0
 description: mAIstro — persistent, zero-token WebSocket agent orchestration inbox and SQLite decision ledger (CLI: `maistro`) for interactive decisions, architecture reviews, audits, plans, flow diagrams, inline Q&A, and code diffs. Use instead of writing long Markdown responses/artifacts or multi-part terminal questions whenever presenting structured findings or asking the user to make design/plan decisions.
 ---
 
-# `mAIstro` (v1.3.2)
+# `mAIstro` (v1.4.0)
 
 `mAIstro` (`maistro`) is a persistent local daemon (`http://127.0.0.1:4747`) with a workspace-scoped triage inbox (`/w/<workspace>/<screenId>`) and a durable SQLite decision ledger (`~/.local/state/maistro/palette.db`).
 
