@@ -10,6 +10,7 @@ import type {
   StateBroadcast,
   WorkspaceSummary,
 } from "../src/types.ts";
+import { withReply } from "../src/replies.ts";
 import { CommandPalette } from "./components/CommandPalette.tsx";
 import { DecisionsView } from "./components/DecisionsView.tsx";
 import { DeferredView } from "./components/DeferredView.tsx";
@@ -21,6 +22,7 @@ import { Button } from "./components/ui/button.tsx";
 import { TooltipProvider } from "./components/ui/tooltip.tsx";
 import { getScreenTitle, isModifiedClick, isParkedStatus, isStaleStatus } from "./lib/helpers.ts";
 import { cn } from "./lib/utils.ts";
+import { useInboxHistory } from "./lib/useInboxHistory.ts";
 import {
   clearAllNotifications,
   dismissNotification,
@@ -169,7 +171,10 @@ function App() {
   const [route, setRoute] = useState<Route>(() =>
     parseRoute(window.location.pathname, window.location.search),
   );
-  const [screens, setScreens] = useState<ScreenRecord[]>([]);
+  const [liveScreens, setScreens] = useState<ScreenRecord[]>([]);
+  const { screens, setHistoryScreens, loadOlder, pageStatus, linkStatus } = useInboxHistory(
+    liveScreens, "screenId" in route ? route.screenId : undefined,
+  );
   const [workspaces, setWorkspaces] = useState<WorkspaceSummary[]>([]);
   const [liveAgents, setLiveAgents] = useState<LiveAgentSession[]>([]);
   const [notifications, setNotifications] = useState<NotificationEvent[]>([]);
@@ -251,6 +256,13 @@ function App() {
     const client = new PaletteWsClient(
       {
         onStatus: setWsStatus,
+        onReply: (reply) => {
+          const apply = (items: ScreenRecord[]) => items.some(s => s.id === reply.screenId)
+            ? items.map(s => withReply(s, reply))
+            : items;
+          setScreens(apply);
+          setHistoryScreens(apply);
+        },
         onState: (state: StateBroadcast) => {
           setVersion(state.version || "1.0.0");
           if (state.userName) setUserName(state.userName);
@@ -326,6 +338,43 @@ function App() {
     wsRef.current?.subscribe(targetWs);
   }, [route.kind, route.kind === "workspace" ? route.workspace : "*"]);
 
+  // Auto-correlate active cmux agent turns (lifecycle === "running") to their latest active screen
+  // so chat-started work immediately surfaces in In Progress even before an explicit item-state update.
+  const liveWorkingAgentsByScreen = useMemo(() => {
+    const map = new Map<string, LiveAgentSession>();
+    const busyAgents = liveAgents.filter((a) => a.lifecycle === "running");
+    if (busyAgents.length === 0) return map;
+
+    for (const ag of busyAgents) {
+      let best: ScreenRecord | null = null;
+      for (const s of screens) {
+        if (s.archivedAt || isTerminalScreenStatus(s.status) || isParkedStatus(s.status) || isToReviewScreen(s)) {
+          continue;
+        }
+        // If `maistro ask` has an active waiter on a pending screen, it is waiting on the user, not actively coding.
+        if (s.status === "pending" && s.hasWaiter === true) continue;
+
+        const exactMatch =
+          Boolean(ag.sessionId && s.provenance?.sessionId === ag.sessionId) ||
+          Boolean(ag.surfaceId && s.provenance?.cmuxSurfaceId === ag.surfaceId);
+        if (!exactMatch) continue;
+
+        if (!best || (s.updatedAt || s.createdAt) > (best.updatedAt || best.createdAt)) {
+          best = s;
+        }
+      }
+      if (best && !map.has(best.id)) {
+        map.set(best.id, ag);
+      }
+    }
+    return map;
+  }, [screens, liveAgents]);
+
+  const isEffectiveInProgress = useCallback(
+    (s: ScreenRecord) => isInProgressScreen(s) || liveWorkingAgentsByScreen.has(s.id),
+    [liveWorkingAgentsByScreen],
+  );
+
   // Derived counts & tag list
   const totalPendingCount = useMemo(
     () => screens.filter((s) => !s.archivedAt && s.status === "pending").length,
@@ -338,8 +387,8 @@ function App() {
   );
 
   const inProgressCount = useMemo(
-    () => screens.filter(isInProgressScreen).length,
-    [screens],
+    () => screens.filter(isEffectiveInProgress).length,
+    [screens, isEffectiveInProgress],
   );
 
   const queuedCount = useMemo(
@@ -363,8 +412,8 @@ function App() {
   );
 
   const finishedCount = useMemo(
-    () => screens.filter(isFinishedScreen).length,
-    [screens],
+    () => screens.filter((s) => !liveWorkingAgentsByScreen.has(s.id) && isFinishedScreen(s)).length,
+    [screens, liveWorkingAgentsByScreen],
   );
 
   const staleCount = useMemo(
@@ -433,7 +482,7 @@ function App() {
       case "starred":
         return screens.filter(isStarredScreen);
       case "in-progress":
-        return screens.filter(isInProgressScreen);
+        return screens.filter(isEffectiveInProgress);
       case "queued":
         return screens.filter(isQueuedScreen);
       case "review":
@@ -443,7 +492,7 @@ function App() {
       case "filed":
         return screens.filter(isFiledScreen);
       case "finished":
-        return screens.filter(isFinishedScreen);
+        return screens.filter((s) => !liveWorkingAgentsByScreen.has(s.id) && isFinishedScreen(s));
       case "workspace":
         return screens.filter((s) => !s.archivedAt && s.workspace === route.workspace);
       case "agent": {
@@ -464,8 +513,7 @@ function App() {
   const activeScreen = useMemo(() => {
     if (route.kind === "decisions" || route.kind === "deferred") return null;
     if (route.screenId) {
-      const exact = screens.find((s) => s.id === route.screenId);
-      if (exact) return exact;
+      return screens.find((s) => s.id === route.screenId) ?? null;
     }
     // Auto-select top pending or most recent screen in current view
     const sorted = [...listScreens].sort((a, b) => {
@@ -656,6 +704,9 @@ function App() {
               isStaleView={route.kind === "stale"}
               isFinishedView={route.kind === "finished" || route.kind === "waiting" || route.kind === "filed"}
               screens={listScreens}
+              workingAgentsByScreen={liveWorkingAgentsByScreen}
+              onLoadOlder={loadOlder}
+              pageStatus={pageStatus}
               workspaces={workspaces}
               selectedScreenId={activeScreen?.id}
               activeTag={activeTag}
@@ -697,9 +748,14 @@ function App() {
                 )}
               </div>
 
-              {activeScreen ? (
+              {linkStatus ? (
+                <div role="status" className="flex flex-1 items-center justify-center text-sm text-muted-foreground">
+                  {linkStatus}
+                </div>
+              ) : activeScreen ? (
                 <ScreenView
                   screen={activeScreen}
+                  liveWorkingAgent={liveWorkingAgentsByScreen.get(activeScreen.id)}
                   workspaces={workspaces}
                   theme={theme}
                   userName={userName}

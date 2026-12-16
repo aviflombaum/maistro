@@ -56,6 +56,11 @@ export function CodeBlockView({
     () => lineComments.map((c) => `${c.line}:${c.text}`).join("|"),
     [lineComments],
   );
+  const [debouncedCommentsKey, setDebouncedCommentsKey] = useState(lineCommentsKey);
+  useEffect(() => {
+    const t = window.setTimeout(() => setDebouncedCommentsKey(lineCommentsKey), 250);
+    return () => window.clearTimeout(t);
+  }, [lineCommentsKey]);
 
   const openLineNumbers = useMemo(() => {
     const set = new Set<number>(activeLines);
@@ -136,7 +141,7 @@ export function CodeBlockView({
         // Ignore cleanup errors
       }
     };
-  }, [usePierre, block.code, block.path, block.lang, theme, lineCommentsKey]);
+  }, [usePierre, block.code, block.path, block.lang, theme, debouncedCommentsKey]);
 
   const handleCopy = async () => {
     if (await copyToClipboard(block.code)) {

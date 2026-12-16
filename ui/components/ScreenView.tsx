@@ -41,7 +41,7 @@ import {
   X,
   Zap,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Component, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import type {
   ArtifactRef,
   AttachmentRef,
@@ -51,6 +51,7 @@ import type {
   ChoiceBlock,
   CompareBlock,
   ItemPriority,
+  LiveAgentSession,
   MetricsBlock,
   PaletteBlock,
   PrRef,
@@ -82,7 +83,6 @@ import {
 import { renderMarkdown } from "../lib/markdown.ts";
 import { cn } from "../lib/utils.ts";
 import {
-  askItemQuestion,
   clearDraft,
   deferItem,
   executeScreen,
@@ -93,6 +93,8 @@ import {
   saveDraft,
   uploadAttachment,
 } from "../lib/ws.ts";
+import { AttachmentStrip } from "./AttachmentStrip.tsx";
+import { ItemThread, useItemQuestion } from "./ItemThread.tsx";
 import { ArtifactPreviewDrawer } from "./ArtifactPreviewDrawer.tsx";
 import { CodeBlockView } from "./CodeBlock.tsx";
 import { CreateSkillDrawer } from "./CreateSkillDrawer.tsx";
@@ -126,6 +128,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip.tsx";
 
 interface ScreenViewProps {
   screen: ScreenRecord;
+  liveWorkingAgent?: LiveAgentSession;
   workspaces: WorkspaceSummary[];
   theme: "dark" | "light";
   userName?: string;
@@ -198,8 +201,37 @@ function buildInitialState(screen: ScreenRecord, blocks: PaletteBlock[]) {
   };
 }
 
+class BlockErrorBoundary extends Component<
+  { blockId: string; children: ReactNode },
+  { error: string | null }
+> {
+  override state: { error: string | null } = { error: null };
+
+  static getDerivedStateFromError(err: unknown): { error: string } {
+    return { error: err instanceof Error ? err.message : "Failed to render block" };
+  }
+
+  override componentDidUpdate(prevProps: { blockId: string }) {
+    if (prevProps.blockId !== this.props.blockId && this.state.error) {
+      this.setState({ error: null });
+    }
+  }
+
+  override render() {
+    if (this.state.error) {
+      return (
+        <div className="rounded-md border border-rose-500/35 bg-rose-500/[0.06] px-3 py-2 text-xs text-rose-700 dark:text-rose-300">
+          Block <code className="font-mono">{this.props.blockId}</code> failed to render: {this.state.error}
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 export function ScreenView({
   screen,
+  liveWorkingAgent,
   workspaces,
   theme,
   userName = "You",
@@ -238,7 +270,6 @@ export function ScreenView({
   const [submitting, setSubmitting] = useState(false);
   const [executingItemId, setExecutingItemId] = useState<string | null>(null);
   const [deferringItemId, setDeferringItemId] = useState<string | null>(null);
-  const [askingItemId, setAskingItemId] = useState<string | null>(null);
   const [skillDrawerBlock, setSkillDrawerBlock] = useState<PaletteBlock | null>(null);
   const [researchDrawerBlock, setResearchDrawerBlock] = useState<PaletteBlock | null>(null);
   const [reviewDrawerBlock, setReviewDrawerBlock] = useState<PaletteBlock | null>(null);
@@ -374,6 +405,15 @@ export function ScreenView({
   );
   const canDispatchCmux = hasCmuxTarget;
   const isWaiterLive = screen.hasWaiter === true;
+  const [, setWaiterGraceTick] = useState(0);
+  const isWithinWaiterGrace =
+    screen.status === "pending" && !isWaiterLive && Date.now() - screen.createdAt < 3000;
+  useEffect(() => {
+    if (!isWithinWaiterGrace) return;
+    const rem = Math.max(50, 3050 - (Date.now() - screen.createdAt));
+    const t = window.setTimeout(() => setWaiterGraceTick((n) => n + 1), rem);
+    return () => window.clearTimeout(t);
+  }, [isWithinWaiterGrace, screen.id, screen.createdAt]);
 
   const commitTitle = () => {
     setEditingTitle(false);
@@ -608,14 +648,18 @@ export function ScreenView({
     });
   };
 
-  const handleCommentChange = (key: string, value: string) => {
-    markEdited();
+  const setCommentDraft = (key: string, value: string) => {
     setComments((prev) => {
       const next = { ...prev };
       if (!value) delete next[key];
       else next[key] = value;
       return next;
     });
+  };
+
+  const handleCommentChange = (key: string, value: string) => {
+    markEdited();
+    setCommentDraft(key, value);
     const existingTimer = commentTimersRef.current[key];
     if (existingTimer !== undefined) {
       window.clearTimeout(existingTimer);
@@ -840,75 +884,26 @@ export function ScreenView({
     }
   };
 
-  const handleAskItemQuestion = async (blockId: string) => {
-    const q = (comments[blockId] ?? "").trim();
-    const pendingAttachments = attachmentsByKey[blockId] ?? [];
-    if ((!q && pendingAttachments.length === 0) || askingItemId) return;
-    setAskingItemId(blockId);
-
-    // Optimistically clear the draft & attachments and cancel any pending auto-save timer
-    // so the composer snaps clean immediately as the thread bubble appears.
-    const existingTimer = commentTimersRef.current[blockId];
-    if (existingTimer !== undefined) {
-      window.clearTimeout(existingTimer);
-      delete commentTimersRef.current[blockId];
-    }
-    setComments((prev) => {
-      if (!(blockId in prev)) return prev;
-      const next = { ...prev };
-      delete next[blockId];
-      return next;
-    });
-    persistCommentNow(blockId, "");
-    if (pendingAttachments.length > 0) {
-      setAttachmentsByKey((prev) => {
-        const next = { ...prev };
-        delete next[blockId];
-        return next;
-      });
-      onUpdateScreen(screen.id, { itemAttachments: { [blockId]: null } });
-    }
-
-    try {
-      const res = await askItemQuestion(screen.id, {
-        itemId: blockId,
-        question: q,
-        ...(pendingAttachments.length > 0 ? { attachments: pendingAttachments } : {}),
-      });
-      if (!res.ok) {
-        if (q) {
-          handleCommentChange(blockId, q);
-          persistCommentNow(blockId, q);
-        }
-        if (pendingAttachments.length > 0) {
-          setAttachmentsByKey((prev) => ({ ...prev, [blockId]: pendingAttachments }));
-          onUpdateScreen(screen.id, { itemAttachments: { [blockId]: pendingAttachments } });
-        }
-        showToast("error", res.error || "Failed to ask question");
-        return;
+  const { askingItemId, ask } = useItemQuestion(screen.id, showToast, (blockId, text, attachments) => {
+    // A delayed failure must not restore a previous screen's draft into the current one.
+    if (hydratedScreenId.current === screen.id) {
+      setCommentDraft(blockId, text);
+      persistCommentNow(blockId, text);
+      if (attachments) {
+        setAttachmentsByKey((prev) => {
+          const next = { ...prev };
+          if (attachments.length) next[blockId] = attachments;
+          else delete next[blockId];
+          return next;
+        });
       }
-      showToast(
-        "success",
-        res.mode === "waiter"
-          ? "Sent question to waiting agent — reply will stream in"
-          : res.mode === "cmux"
-            ? `Sent question to live ${res.author || "cmux"} agent — reply will appear in thread`
-            : "Original agent offline — streaming answer from standalone read-only agent…",
-      );
-    } catch (err) {
-      if (q) {
-        handleCommentChange(blockId, q);
-        persistCommentNow(blockId, q);
-      }
-      if (pendingAttachments.length > 0) {
-        setAttachmentsByKey((prev) => ({ ...prev, [blockId]: pendingAttachments }));
-        onUpdateScreen(screen.id, { itemAttachments: { [blockId]: pendingAttachments } });
-      }
-      showToast("error", err instanceof Error ? err.message : "Failed to ask question");
-    } finally {
-      setAskingItemId(null);
+    } else {
+      onUpdateScreen(screen.id, { itemComments: { [blockId]: text || null } });
     }
-  };
+    if (attachments) {
+      onUpdateScreen(screen.id, { itemAttachments: { [blockId]: attachments.length ? attachments : null } });
+    }
+  });
 
   const handleDeferItem = async (block: PaletteBlock) => {
     if (deferringItemId) return;
@@ -988,83 +983,72 @@ export function ScreenView({
   };
 
   // Keyboard shortcuts: J/K navigate rows, 1-9 select choice, C comment, S star, X select, Cmd/Ctrl+Enter submit/execute
+  const keyDownHandlerRef = useRef<(e: KeyboardEvent) => void>(() => {});
+  keyDownHandlerRef.current = (e: KeyboardEvent) => {
+    if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+      if (selectedItems.size > 0) {
+        e.preventDefault();
+        void handleExecuteItems(Array.from(selectedItems));
+      } else if (!readOnly && screen.mode === "ask") {
+        e.preventDefault();
+        handleSubmit();
+      }
+      return;
+    }
+
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    if (isTypingTarget(e.target)) return;
+    if (blocks.length === 0) return;
+
+    if (e.key === "j" || e.key === "J") {
+      e.preventDefault();
+      setFocusedIndex((prev) => {
+        const next = Math.min(Math.max(0, visibleOpenBlocks.length - 1), prev + 1);
+        blockRefs.current[next]?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        return next;
+      });
+    } else if (e.key === "k" || e.key === "K") {
+      e.preventDefault();
+      setFocusedIndex((prev) => {
+        const next = Math.max(0, prev - 1);
+        blockRefs.current[next]?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        return next;
+      });
+    } else if (e.key === "c" || e.key === "C") {
+      const targetBlock = visibleOpenBlocks[focusedIndex];
+      if (!targetBlock) return;
+      e.preventDefault();
+      setOpenComments((prev) => ({ ...prev, [targetBlock.id]: true }));
+      window.setTimeout(() => {
+        commentRefs.current[targetBlock.id]?.focus();
+      }, 15);
+    } else if (e.key === "s" || e.key === "S") {
+      const targetBlock = visibleOpenBlocks[focusedIndex];
+      if (!targetBlock) return;
+      e.preventDefault();
+      handleToggleStar(targetBlock.id);
+    } else if (e.key === "x" || e.key === "X") {
+      const targetBlock = visibleOpenBlocks[focusedIndex];
+      if (!targetBlock || !isActionableBlock(targetBlock, screen.actionableOverrides)) return;
+      e.preventDefault();
+      handleToggleSelectItem(targetBlock.id);
+    } else if (/^[1-9]$/.test(e.key)) {
+      const targetBlock = visibleOpenBlocks[focusedIndex];
+      if (!targetBlock || targetBlock.kind !== "choice" || readOnly) return;
+      const optIdx = Number(e.key) - 1;
+      const opt = (targetBlock.options ?? [])[optIdx];
+      if (opt) {
+        e.preventDefault();
+        handleSelectChoice(targetBlock, opt.value);
+      }
+    }
+  };
+
   useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
-        if (selectedItems.size > 0) {
-          e.preventDefault();
-          void handleExecuteItems(Array.from(selectedItems));
-        } else if (!readOnly && screen.mode === "ask") {
-          e.preventDefault();
-          handleSubmit();
-        }
-        return;
-      }
-
-      if (e.metaKey || e.ctrlKey || e.altKey) return;
-      if (isTypingTarget(e.target)) return;
-      if (blocks.length === 0) return;
-
-      if (e.key === "j" || e.key === "J") {
-        e.preventDefault();
-        setFocusedIndex((prev) => {
-          const next = Math.min(Math.max(0, visibleOpenBlocks.length - 1), prev + 1);
-          blockRefs.current[next]?.scrollIntoView({ behavior: "smooth", block: "nearest" });
-          return next;
-        });
-      } else if (e.key === "k" || e.key === "K") {
-        e.preventDefault();
-        setFocusedIndex((prev) => {
-          const next = Math.max(0, prev - 1);
-          blockRefs.current[next]?.scrollIntoView({ behavior: "smooth", block: "nearest" });
-          return next;
-        });
-      } else if (e.key === "c" || e.key === "C") {
-        const targetBlock = visibleOpenBlocks[focusedIndex];
-        if (!targetBlock) return;
-        e.preventDefault();
-        setOpenComments((prev) => ({ ...prev, [targetBlock.id]: true }));
-        window.setTimeout(() => {
-          commentRefs.current[targetBlock.id]?.focus();
-        }, 15);
-      } else if (e.key === "s" || e.key === "S") {
-        const targetBlock = visibleOpenBlocks[focusedIndex];
-        if (!targetBlock) return;
-        e.preventDefault();
-        handleToggleStar(targetBlock.id);
-      } else if (e.key === "x" || e.key === "X") {
-        const targetBlock = visibleOpenBlocks[focusedIndex];
-        if (!targetBlock || !isActionableBlock(targetBlock, screen.actionableOverrides)) return;
-        e.preventDefault();
-        handleToggleSelectItem(targetBlock.id);
-      } else if (/^[1-9]$/.test(e.key)) {
-        const targetBlock = visibleOpenBlocks[focusedIndex];
-        if (!targetBlock || targetBlock.kind !== "choice" || readOnly) return;
-        const optIdx = Number(e.key) - 1;
-        const opt = targetBlock.options[optIdx];
-        if (opt) {
-          e.preventDefault();
-          handleSelectChoice(targetBlock, opt.value);
-        }
-      }
-    };
-
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [
-    visibleOpenBlocks,
-    screen.actionableOverrides,
-    focusedIndex,
-    readOnly,
-    screen.mode,
-    decisions,
-    checklists,
-    comments,
-    note,
-    submitting,
-    selectedItems,
-    starredItems,
-  ]);
+    const listener = (e: KeyboardEvent) => keyDownHandlerRef.current(e);
+    window.addEventListener("keydown", listener);
+    return () => window.removeEventListener("keydown", listener);
+  }, []);
 
   const choiceBlocks = useMemo(
     () => blocks.filter((b): b is ChoiceBlock => b.kind === "choice"),
@@ -1645,12 +1629,24 @@ export function ScreenView({
                     <span className="size-1.5 rounded-full bg-emerald-500 animate-pulse shadow-[0_0_6px_rgba(16,185,129,0.8)]" />
                     Agent waiting
                   </span>
+                ) : isWithinWaiterGrace ? (
+                  <span className="inline-flex items-center gap-1.5 rounded-full border border-sky-500/25 bg-sky-500/8 px-2 py-0.5 font-sans text-[10.5px] font-medium text-sky-700/85 dark:text-sky-300/85">
+                    <span className="size-1.5 rounded-full bg-sky-500 animate-pulse" />
+                    Connecting…
+                  </span>
                 ) : (
                   <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/25 bg-amber-500/8 px-2 py-0.5 font-sans text-[10.5px] font-medium text-amber-700/85 dark:text-amber-300/85">
                     <span className="size-1.5 rounded-full border border-amber-500/80" />
                     Disconnected (stale)
                   </span>
                 )
+              )}
+
+              {liveWorkingAgent && (
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-sky-500/30 bg-sky-500/12 px-2 py-0.5 font-sans text-[10.5px] font-medium text-sky-700 dark:text-sky-300">
+                  <span className="size-1.5 rounded-full bg-sky-500 animate-pulse shadow-[0_0_6px_rgba(14,165,233,0.8)]" />
+                  {liveWorkingAgent.displayName || liveWorkingAgent.agent} working in cmux
+                </span>
               )}
 
               {/* Dir / Repo & Branch */}
@@ -2627,164 +2623,48 @@ export function ScreenView({
                         Boolean(block.file) ||
                         Boolean(block.details && (expandedCards[block.id] ?? true))) && (
                         <div className="mt-2.5">
-                          {renderBlockBody({
-                            block,
-                            theme,
-                            readOnly,
-                            decisions,
-                            checklists,
-                            comments,
-                            expandedCards,
-                            expandedDiffs,
-                            onToggleDiff: (diffId) =>
-                              setExpandedDiffs((prev) => ({ ...prev, [diffId]: !prev[diffId] })),
-                            copiedRef,
-                            onSelectChoice: handleSelectChoice,
-                            onToggleChecklist: handleToggleChecklist,
-                            onExecuteChecklistItem: (clBlock, subItem) =>
-                              void handleExecuteItems([clBlock.id], `${clBlock.id}:${subItem.id}`, {
-                                [clBlock.id]: [subItem.id],
-                              }),
-                            onCommentChange: handleCommentChange,
-                            onCopyFileRef: handleCopyFileRef,
-                          })}
+                          <BlockErrorBoundary blockId={block.id}>
+                            {renderBlockBody({
+                              block,
+                              theme,
+                              readOnly,
+                              decisions,
+                              checklists,
+                              comments,
+                              expandedCards,
+                              expandedDiffs,
+                              onToggleDiff: (diffId) =>
+                                setExpandedDiffs((prev) => ({ ...prev, [diffId]: !prev[diffId] })),
+                              copiedRef,
+                              onSelectChoice: handleSelectChoice,
+                              onToggleChecklist: handleToggleChecklist,
+                              onExecuteChecklistItem: (clBlock, subItem) =>
+                                void handleExecuteItems([clBlock.id], `${clBlock.id}:${subItem.id}`, {
+                                  [clBlock.id]: [subItem.id],
+                                }),
+                              onCommentChange: handleCommentChange,
+                              onCopyFileRef: handleCopyFileRef,
+                            })}
+                          </BlockErrorBoundary>
                         </div>
                       )}
 
-                      {/* Inline Q&A Thread + unified reply composer */}
-                      {(() => {
-                        const threadMessages = screen.itemThreads?.[block.id] ?? [];
-                        const hasThread = threadMessages.length > 0;
-                        const renderComposer = (inThread: boolean) => (
-                          <div className={inThread ? "pt-1 space-y-1.5" : "space-y-1.5"}>
-                            <Textarea
-                              autoGrow
-                              maxAutoGrowHeight={240}
-                              rows={1}
-                              ref={(el) => {
-                                commentRefs.current[block.id] = el;
-                              }}
-                              className="min-h-[44px] bg-background/80 text-xs"
-                              placeholder={
-                                inThread
-                                  ? `Follow up on "${block.title || block.id}"…`
-                                  : `Ask a question or leave a comment on "${block.title || block.id}"…`
-                              }
-                              value={blockComment}
-                              onChange={(e) => handleCommentChange(block.id, e.target.value)}
-                              onPaste={(e) => void handlePasteImage(block.id, e)}
-                              onBlur={(e) => persistCommentNow(block.id, e.currentTarget.value)}
-                              onKeyDown={(e) => {
-                                if (
-                                  (e.shiftKey || e.metaKey || e.ctrlKey) &&
-                                  e.key === "Enter" &&
-                                  (blockComment.trim() || blockAttachments.length > 0)
-                                ) {
-                                  e.preventDefault();
-                                  void handleAskItemQuestion(block.id);
-                                }
-                              }}
-                            />
-                            <AttachmentStrip
-                              attachments={blockAttachments}
-                              uploading={uploadingAttachmentKey === block.id}
-                              onRemove={(attId) => handleRemoveAttachment(block.id, attId)}
-                            />
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="text-[10.5px] text-muted-foreground">
-                                {inThread
-                                  ? "⇧↵ or ⌘↵ to reply · paste images · Enter for newline"
-                                  : "Auto-saved · paste images · ⇧↵ or ⌘↵ to ask"}
-                              </span>
-                              <Button
-                                type="button"
-                                size="xs"
-                                variant="secondary"
-                                disabled={
-                                  (!blockComment.trim() && blockAttachments.length === 0) ||
-                                  askingItemId === block.id
-                                }
-                                onMouseDown={(e) => e.preventDefault()}
-                                onClick={() => void handleAskItemQuestion(block.id)}
-                                className="h-6 gap-1 px-2 text-[11px]"
-                              >
-                                <Send className="size-3" />
-                                <span>
-                                  {askingItemId === block.id
-                                    ? "Sending…"
-                                    : inThread
-                                      ? "Reply"
-                                      : "Ask Question"}
-                                </span>
-                                <kbd className="rounded bg-background/70 px-1 font-mono text-[9.5px] text-muted-foreground">
-                                  ⇧↵
-                                </kbd>
-                              </Button>
-                            </div>
-                          </div>
-                        );
-
-                        return (
-                          <>
-                            {hasThread && (
-                              <div
-                                className="mt-3 space-y-2 border-l-2 border-l-sky-500/40 pl-3"
-                                onClick={(e) => e.stopPropagation()}
-                              >
-                                {threadMessages.map((msg) => (
-                                  <div
-                                    key={msg.id}
-                                    className={cn(
-                                      "rounded-md border px-3 py-2 text-xs",
-                                      msg.role === "user"
-                                        ? "border-border/70 bg-muted/35"
-                                        : "border-sky-500/25 bg-sky-500/[0.05]",
-                                    )}
-                                  >
-                                    <div className="mb-1 flex items-center justify-between gap-2 text-[10.5px] text-muted-foreground">
-                                      <span className="font-semibold text-foreground/85">
-                                        {msg.role === "user" ? userName : msg.author || "Agent"}
-                                      </span>
-                                      <span className="flex items-center gap-1.5">
-                                        {msg.streaming && (
-                                          <span className="inline-flex items-center gap-1 text-sky-600 dark:text-sky-400">
-                                            <span className="size-1.5 rounded-full bg-sky-500 animate-pulse" />
-                                            Streaming…
-                                          </span>
-                                        )}
-                                        <span>{formatRelativeTime(msg.createdAt)}</span>
-                                      </span>
-                                    </div>
-                                    {msg.text ? (
-                                      <div
-                                        className="palette-prose text-xs"
-                                        dangerouslySetInnerHTML={{ __html: renderMarkdown(msg.text) }}
-                                      />
-                                    ) : (
-                                      <p className="text-xs italic text-muted-foreground">
-                                        Thinking &amp; reading repo context…
-                                      </p>
-                                    )}
-                                    {msg.attachments && msg.attachments.length > 0 && (
-                                      <AttachmentStrip attachments={msg.attachments} />
-                                    )}
-                                  </div>
-                                ))}
-                                {commentOpen && renderComposer(true)}
-                              </div>
-                            )}
-
-                            {!hasThread && commentOpen && (
-                              <div
-                                className="mt-2.5 border-l-2 border-l-amber-500/60 bg-amber-500/[0.04] pl-3 py-1.5"
-                                onClick={(e) => e.stopPropagation()}
-                              >
-                                {renderComposer(false)}
-                              </div>
-                            )}
-                          </>
-                        );
-                      })()}
+                      <ItemThread
+                        block={block}
+                        threadMessages={screen.itemThreads?.[block.id] ?? []}
+                        userName={userName}
+                        commentOpen={commentOpen}
+                        blockComment={blockComment}
+                        blockAttachments={blockAttachments}
+                        uploading={uploadingAttachmentKey === block.id}
+                        sending={askingItemId === block.id}
+                        inputRef={(el) => { commentRefs.current[block.id] = el; }}
+                        onChange={(text) => handleCommentChange(block.id, text)}
+                        onBlur={(text) => persistCommentNow(block.id, text)}
+                        onPaste={(e) => void handlePasteImage(block.id, e)}
+                        onRemove={(attId) => handleRemoveAttachment(block.id, attId)}
+                        onSend={() => void ask(block.id, blockComment, blockAttachments)}
+                      />
                     </div>
                   </section>
                 );
@@ -3315,7 +3195,8 @@ function renderBlockBody(args: RenderBlockBodyArgs) {
       return <FlowBlockView block={block} theme={theme} />;
     case "diff": {
       const isExpanded = Boolean(expandedDiffs[block.id]);
-      const diffLines = block.diff.split("\n");
+      const rawDiffText = typeof block.diff === "string" ? block.diff : "";
+      const diffLines = rawDiffText.split("\n");
       let added = 0;
       let removed = 0;
       for (const line of diffLines) {
@@ -3392,58 +3273,6 @@ function renderBlockBody(args: RenderBlockBodyArgs) {
     case "compare":
       return <CompareBlockBody block={block} />;
   }
-}
-
-function AttachmentStrip({
-  attachments,
-  uploading = false,
-  onRemove,
-}: {
-  attachments: AttachmentRef[];
-  uploading?: boolean;
-  onRemove?: (id: string) => void;
-}) {
-  if (attachments.length === 0 && !uploading) return null;
-  return (
-    <div className="mt-1.5 flex flex-wrap items-center gap-2">
-      {attachments.map((att) => (
-        <div
-          key={att.id}
-          className="group/att relative overflow-hidden rounded-md border border-border/80 bg-muted/40"
-        >
-          <a
-            href={att.url}
-            target="_blank"
-            rel="noreferrer"
-            title={`Open ${att.filename} (${att.path})`}
-            className="block"
-          >
-            <img
-              src={att.url}
-              alt={att.filename}
-              className="h-14 max-w-[120px] object-cover transition-opacity group-hover/att:opacity-90"
-            />
-          </a>
-          {onRemove && (
-            <button
-              type="button"
-              onClick={() => onRemove(att.id)}
-              aria-label={`Remove ${att.filename}`}
-              className="absolute right-0.5 top-0.5 flex size-4 items-center justify-center rounded-full bg-background/90 text-foreground shadow-sm opacity-0 transition-opacity hover:bg-destructive hover:text-destructive-foreground group-hover/att:opacity-100 cursor-pointer"
-            >
-              <X className="size-2.5" />
-            </button>
-          )}
-        </div>
-      ))}
-      {uploading && (
-        <span className="inline-flex items-center gap-1 rounded-md border border-border/70 bg-muted/40 px-2 py-1 text-[10.5px] text-muted-foreground">
-          <ImagePlus className="size-3 animate-pulse" />
-          Uploading image…
-        </span>
-      )}
-    </div>
-  );
 }
 
 function CardBlockBody({

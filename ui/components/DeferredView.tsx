@@ -24,6 +24,7 @@ export function DeferredView({ onNavigate }: DeferredViewProps) {
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const [failure, setFailure] = useState<{ path: string; message: string } | null>(null);
   const [copiedPath, setCopiedPath] = useState<string | null>(null);
 
   const load = useCallback(async () => {
@@ -52,7 +53,9 @@ export function DeferredView({ onNavigate }: DeferredViewProps) {
   }, [items, search]);
 
   const handleDelete = async (filePath: string) => {
+    setFailure(null);
     const res = await deleteDeferredItem(filePath);
+    if (!res.ok) setFailure({ path: filePath, message: res.error || "Move to Trash failed" });
     if (res.ok) {
       setItems((prev) => prev.filter((it) => it.filePath !== filePath));
     }
@@ -124,6 +127,11 @@ export function DeferredView({ onNavigate }: DeferredViewProps) {
                   : null;
               return (
                 <article key={it.filePath} className="px-6 py-3.5 hover:bg-accent/15 transition-colors">
+                  {failure?.path === it.filePath && (
+                    <p role="alert" className="mb-2 text-xs text-destructive">
+                      {failure.message} <button className="underline" onClick={() => void handleDelete(it.filePath)}>Retry</button>
+                    </p>
+                  )}
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0 flex-1 space-y-1">
                       <div className="flex flex-wrap items-center gap-1.5">

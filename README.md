@@ -33,15 +33,19 @@ Prefer to clone and inspect first?
 ```bash
 git clone https://github.com/aviflombaum/maistro.git
 cd maistro
-bun install && bun link
+bun install && bun run build:ui && bun link
 maistro setup
 ```
 
 `maistro setup` offers two modes:
 - **🍣 Omakase (Recommended):** Installs the persistent `dev.maistro.daemon` LaunchAgent (`127.0.0.1:4747`), builds & installs `~/Applications/mAIstro.app`, links the `maistro` agent skill across detected harnesses (`~/.agents/skills`, Claude Code, Codex), optionally drops in starter `delegate-claude` / `delegate-codex` skills, and opens a live Welcome screen.
-- **⚙️ Configure:** Pick each component individually and customize your display name, port, or extra skill directories.
+- **⚙️ Configure:** Pick each component individually and customize your display name or extra skill directories.
 
-Run `maistro doctor` anytime to verify your environment.
+Preview the default installation with `maistro setup --omakase --dry-run`. Without a terminal, setup uses Omakase. Pass `--no-open` to skip Welcome and `--no-starter-skills` to omit optional delegates. Set `MAISTRO_BROWSER=1` to skip the native build. Partial setup reports recovery steps and exits with a nonzero status.
+
+Run `maistro doctor` to inspect your environment. Use `maistro doctor --strict --json` in scripts to fail on an unreachable or memory-only daemon, or an installed LaunchAgent that does not own the running service. A persistent ad hoc daemon without a plist is supported.
+
+To change ports, edit `port` in the config below and rerun `maistro setup`. Setup saves the effective port, including a `MAISTRO_PORT` override. Relaunch the app after port changes. All ports use the same persistent ledger by default. Use separate `MAISTRO_STATE_DIR` values for independent daemons, or `MAISTRO_DB_FILE=none` for an in-memory test daemon.
 
 ---
 
@@ -116,15 +120,16 @@ EOF
 
 | Command | Description |
 | --- | --- |
-| `maistro setup [--omakase]` | Interactive Omakase / Configure setup wizard |
-| `maistro doctor [--json]` | Health check for macOS, `cmux`, daemon, `mAIstro.app`, and skills |
+| `maistro setup [--omakase] [--dry-run] [--no-open] [--no-starter-skills]` | Interactive Omakase / Configure setup wizard |
+| `maistro doctor [--json] [--strict]` | Health check for macOS, `cmux`, daemon, `mAIstro.app`, and skills |
 | `maistro ask [file\|-]` | Push interactive decision screen & wait for submit over WebSocket |
 | `maistro show [file\|-]` | Push non-blocking visual board & exit immediately |
 | `maistro review <id> [items...]` | Move screen/items to **To Review** (`--note`, `--artifact`, `--pr`) |
 | `maistro done <id> [items...]` | Mark screen/items **Done** |
 | `maistro open [workspace]` | Ensure daemon is running & focus `mAIstro.app` (or browser) |
 | `maistro history \| search \| export` | Browse, search, or export the SQLite decision ledger to Markdown |
-| `maistro install \| uninstall \| status \| stop` | Manage the persistent macOS LaunchAgent daemon |
+| `maistro install \| uninstall \| upgrade` | Install, remove, or rebuild & reload the persistent macOS LaunchAgent + app |
+| `maistro status \| stop \| logs \| version` | Inspect daemon status, stop daemon, tail daemon logs, or print version |
 
 ---
 

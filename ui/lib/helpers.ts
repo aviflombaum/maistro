@@ -73,19 +73,7 @@ export function getScreenHarness(screen: ScreenRecord): string | undefined {
   return screen.provenance?.harness || (typeof screen.spec.harness === "string" ? screen.spec.harness : undefined);
 }
 
-export function isActionableBlock(
-  block: PaletteBlock,
-  overrides?: Record<string, boolean>,
-): boolean {
-  if (overrides && typeof overrides[block.id] === "boolean") return overrides[block.id]!;
-  if (typeof block.actionable === "boolean") return block.actionable;
-  return (
-    block.kind === "task" ||
-    block.kind === "choice" ||
-    block.kind === "checklist" ||
-    block.kind === "diff"
-  );
-}
+export { isActionableBlock } from "../../src/blocks.ts";
 
 export function isStaleStatus(status: ScreenStatus): boolean {
   return status === "superseded" || status === "dismissed";

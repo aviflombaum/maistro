@@ -1,11 +1,14 @@
 #!/usr/bin/env bun
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, watch, writeFileSync } from "node:fs";
+import { lstat, readdir, readFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, join, resolve, sep } from "node:path";
 import type { ServerWebSocket } from "bun";
 import { getDefaultPort, getStateDir, loadConfig } from "./config.ts";
 import { buildOpenUiArgs, resolveNotificationOpenUrl } from "./open-ui.ts";
 import { PaletteStore } from "./store.ts";
+import { withReply, type ReplyUpdate } from "./replies.ts";
+import { classifyBlocks } from "./blocks.ts";
 import {
   slugifyWorkspace,
   type ArtifactInput,
@@ -23,11 +26,29 @@ import {
   type ThreadMessage,
 } from "./types.ts";
 
-export const PALETTE_VERSION = "1.1.0";
+import pkg from "../package.json";
+
+export const PALETTE_VERSION = pkg.version;
 export const DEFAULT_PORT = getDefaultPort();
 const STARTED_AT = Date.now();
+
+// Cap canonical daemon.log on boot (>5 MB -> retain last 1 MB) so launchd append never grows unbounded.
+if (process.env.MAISTRO_DB_FILE !== "none") {
+  try {
+    const logPath = join(getStateDir(), "daemon.log");
+    if (existsSync(logPath)) {
+      const st = statSync(logPath);
+      const MAX_LOG_BYTES = 5 * 1024 * 1024;
+      const KEEP_LOG_BYTES = 1 * 1024 * 1024;
+      if (st.size > MAX_LOG_BYTES) {
+        const tailBuf = readFileSync(logPath).subarray(st.size - KEEP_LOG_BYTES);
+        writeFileSync(logPath, tailBuf);
+      }
+    }
+  } catch {}
+}
 const ATTACHMENTS_DIR =
-  DEFAULT_PORT === 4747
+  process.env.MAISTRO_DB_FILE !== "none"
     ? join(getStateDir(), "attachments")
     : join(tmpdir(), `maistro-attachments-${DEFAULT_PORT}`);
 const ALLOWED_IMAGE_MIMES: Record<string, string> = {
@@ -59,6 +80,7 @@ function getTerminalNotifier(): string | null {
 }
 
 function getCmuxBin(): string | null {
+  if (process.env.MAISTRO_DEV === "1") return null;
   return resolveBin("cmux", ["/Applications/cmux.app/Contents/Resources/bin/cmux"]);
 }
 
@@ -104,6 +126,31 @@ function standaloneAgent() {
   const codex = resolveBin("codex");
   return codex ? { author: "codex", bin: codex } : null;
 }
+// Drain concurrently with stdout so a noisy agent cannot block on a full pipe.
+async function diagnosticTail(stream: ReadableStream<Uint8Array>) {
+  const limit = 8192;
+  const decoder = new TextDecoder();
+  let tail = "";
+  let truncated = false;
+  for await (const bytes of stream) {
+    tail += decoder.decode(bytes, { stream: true });
+    if (tail.length > limit) {
+      tail = tail.slice(-limit);
+      truncated = true;
+    }
+  }
+  return (truncated ? "… " : "") + tail + decoder.decode();
+}
+
+const liveReplies = new Map<string, ReplyUpdate>();
+
+function broadcastReply(update: ReplyUpdate) {
+  const payload = JSON.stringify(update);
+  for (const ws of browserSockets) {
+    try { ws.send(payload); } catch {}
+  }
+}
+
 async function runStandaloneQuestion(
   { author, bin }: NonNullable<ReturnType<typeof standaloneAgent>>,
   screen: ScreenRecord,
@@ -166,10 +213,13 @@ async function runStandaloneQuestion(
       },
     });
 
+    const diagnostics = diagnosticTail(proc.stderr).catch(() => "");
     const reader = proc.stdout.getReader();
     const decoder = new TextDecoder();
     let accumulated = "";
     let lastBroadcast = 0;
+    let lastCheckpoint = Date.now();
+    const createdAt = store.getScreen(screen.id)?.itemThreads?.[itemId]?.find(m => m.id === replyId)?.createdAt ?? Date.now();
 
     while (true) {
       const { value, done } = await reader.read();
@@ -180,13 +230,23 @@ async function runStandaloneQuestion(
       const now = Date.now();
       if (now - lastBroadcast > 120) {
         lastBroadcast = now;
-        store.upsertThreadReply(screen.id, itemId, replyId, accumulated, true, author);
-        broadcastState();
+        const update: ReplyUpdate = {
+          type: "reply", screenId: screen.id, itemId,
+          message: { id: replyId, role: "agent", text: accumulated, streaming: true, author, createdAt },
+        };
+        liveReplies.set(replyId, update);
+        broadcastReply(update);
+        if (now - lastCheckpoint >= 1000) {
+          store.upsertThreadReply(screen.id, itemId, replyId, accumulated, true, author);
+          lastCheckpoint = now;
+        }
       }
     }
 
     const exitCode = await proc.exited;
-    const errText = await new Response(proc.stderr).text().catch(() => "");
+    accumulated += decoder.decode();
+    const errText = await diagnostics;
+    liveReplies.delete(replyId);
     const finalText = accumulated.trim() || (exitCode !== 0 ? `Error (exit ${exitCode}): ${errText.trim() || "failed to get answer"}` : "(No response)");
     store.upsertThreadReply(screen.id, itemId, replyId, finalText, false, author);
     store.addNotification({
@@ -199,6 +259,7 @@ async function runStandaloneQuestion(
     });
     broadcastState();
   } catch (err) {
+    liveReplies.delete(replyId);
     store.upsertThreadReply(
       screen.id,
       itemId,
@@ -212,7 +273,7 @@ async function runStandaloneQuestion(
 }
 const SOUND_ASK = "/System/Library/Sounds/Glass.aiff";
 const SOUND_SHOW = "/System/Library/Sounds/Pop.aiff";
-const UI_DIST_DIR = resolve(join(import.meta.dir, "..", "dist", "ui"));
+const UI_DIST_DIR = resolve(join(import.meta.dir, "..", "dist", process.env.MAISTRO_DEV === "1" ? "dev-ui" : "ui"));
 
 const FALLBACK_HTML = `<!doctype html>
 <html lang="en">
@@ -259,6 +320,7 @@ function spawnQuiet(cmd: string[]) {
 let pendingBrowserChime: { screenId: string; workspace: string; mode: "ask" | "show"; at: number } | null = null;
 
 function notifyMac(record: ScreenRecord, url: string, playFallbackAudio: boolean) {
+  if (process.env.MAISTRO_NO_OPEN === "1") return;
   const title =
     record.mode === "ask"
       ? `⚡ mAIstro · ${record.workspace}`
@@ -315,6 +377,8 @@ const browserSockets = new Set<ServerWebSocket<WsData>>();
 const cliWaiters = new Map<string, Set<ServerWebSocket<WsData>>>();
 
 function attachWaiterStatus(screen: ScreenRecord): ScreenRecord {
+  // A reconnect or unrelated state snapshot may precede the next SQLite checkpoint.
+  for (const reply of liveReplies.values()) screen = withReply(screen, reply);
   const cmuxWsId = screen.provenance?.cmuxWorkspaceId;
   const resolvedWsName = cmuxWsId ? cachedCmuxWorkspaceNames.get(cmuxWsId) : undefined;
   return {
@@ -332,6 +396,33 @@ function getActiveWaiterIds(): Set<string> {
     if (set.size > 0) active.add(id);
   }
   return active;
+}
+
+function isTerminalForWaiter(screen: Pick<ScreenRecord, "status" | "archivedAt">): boolean {
+  return Boolean(
+    screen.archivedAt ||
+      screen.status === "dismissed" ||
+      screen.status === "superseded" ||
+      screen.status === "done",
+  );
+}
+
+function closeWaitersForScreen(screenId: string, reasonStatus: string): void {
+  const waiters = cliWaiters.get(screenId);
+  if (!waiters || waiters.size === 0) return;
+  cliWaiters.delete(screenId);
+  const out = JSON.stringify({ type: "closed", screenId, status: reasonStatus });
+  for (const cliWs of waiters) {
+    try {
+      cliWs.send(out);
+      cliWs.close();
+    } catch {}
+  }
+}
+
+function closeWaitersIfTerminal(screen: ScreenRecord | null | undefined): void {
+  if (!screen || !isTerminalForWaiter(screen)) return;
+  closeWaitersForScreen(screen.id, screen.archivedAt ? "archived" : screen.status);
 }
 
 function mergeProvenance(
@@ -484,6 +575,7 @@ function computeUiBuildHash(): string {
 let currentUiBuildHash = computeUiBuildHash();
 let cachedLiveAgents: LiveAgentSession[] = [];
 let cachedCmuxWorkspaceNames = new Map<string, string>();
+let cachedCmuxTerminalSurfaceIds = new Set<string>();
 let lastLiveAgentsSig = "";
 const synthesizedAgentFirstSeen = new Map<string, number>();
 
@@ -521,16 +613,21 @@ function classifyCliAgentProcess(args: string): { agent: string; displayName: st
   return null;
 }
 
-function detectLiveAgentsByTty(): Map<string, TtyAgentInfo> {
+async function pollOutput(cmd: string[], timeout = 2000) {
+  const proc = Bun.spawn(cmd, {
+    env: { ...process.env, CMUX_QUIET: "1" },
+    stdin: "ignore", stdout: "pipe", stderr: "ignore", timeout, killSignal: "SIGKILL",
+  });
+  const [exit, output] = await Promise.all([proc.exited, new Response(proc.stdout).text()]);
+  return exit === 0 ? output : null;
+}
+
+async function detectLiveAgentsByTty(): Promise<Map<string, TtyAgentInfo>> {
   const byTty = new Map<string, TtyAgentInfo>();
   try {
-    const psRes = Bun.spawnSync(["/bin/ps", "-eo", "pid=,tty=,args="], {
-      timeout: 1500,
-      stdout: "pipe",
-      stderr: "pipe",
-    });
-    if (psRes.exitCode !== 0) return byTty;
-    for (const line of psRes.stdout.toString().split(/\r?\n/)) {
+    const psRes = await pollOutput(["/bin/ps", "-eo", "pid=,tty=,args="], 1500);
+    if (!psRes) return byTty;
+    for (const line of psRes.split(/\r?\n/)) {
       const m = line.match(/^\s*(\d+)\s+(\S+)\s+(.+)$/);
       if (!m) continue;
       const pid = Number(m[1]);
@@ -544,20 +641,19 @@ function detectLiveAgentsByTty(): Map<string, TtyAgentInfo> {
   return byTty;
 }
 
-function pollCmuxLiveAgents(): LiveAgentSession[] {
+let currentPoll: Promise<LiveAgentSession[]> | undefined;
+
+function pollCmuxLiveAgents() {
+  return currentPoll ??= readCmuxLiveAgents().finally(() => { currentPoll = undefined; });
+}
+
+async function readCmuxLiveAgents(): Promise<LiveAgentSession[]> {
   const cmuxBin = getCmuxBin();
   if (!cmuxBin) return cachedLiveAgents;
   try {
-    const cmuxEnv = { ...process.env, CMUX_QUIET: "1" };
-    const treeRes = Bun.spawnSync([cmuxBin, "tree", "--all", "--id-format", "both", "--json"], {
-      timeout: 2000,
-      stdout: "pipe",
-      stderr: "pipe",
-      env: cmuxEnv,
-    });
-    if (treeRes.exitCode !== 0) return cachedLiveAgents;
-
-    const tree = JSON.parse(treeRes.stdout.toString()) as {
+    const treeRes = await pollOutput([cmuxBin, "tree", "--all", "--id-format", "both", "--json"]);
+    if (!treeRes) return cachedLiveAgents;
+    const tree = JSON.parse(treeRes) as {
       windows?: Array<{
         workspaces?: Array<{
           id?: string;
@@ -606,7 +702,6 @@ function pollCmuxLiveAgents(): LiveAgentSession[] {
         }
       }
     }
-    cachedCmuxWorkspaceNames = nextNameMap;
 
     const bySurface = new Map<string, LiveAgentSession>();
     const historicalBySurface = new Map<
@@ -614,14 +709,9 @@ function pollCmuxLiveAgents(): LiveAgentSession[] {
       { sessionId: string; agent: string; cwd?: string; updatedAt: number }
     >();
 
-    const sessRes = Bun.spawnSync([cmuxBin, "sessions", "list", "--json"], {
-      timeout: 2000,
-      stdout: "pipe",
-      stderr: "pipe",
-      env: cmuxEnv,
-    });
-    if (sessRes.exitCode === 0) {
-      const parsed = JSON.parse(sessRes.stdout.toString()) as {
+    const sessRes = await pollOutput([cmuxBin, "sessions", "list", "--json"]);
+    if (sessRes) {
+      const parsed = JSON.parse(sessRes) as {
         sessions?: Array<{
           session_id?: string;
           agent?: string;
@@ -675,7 +765,7 @@ function pollCmuxLiveAgents(): LiveAgentSession[] {
 
     // Fallback: detect live CLI agent processes (e.g. codex, claude, newly-launched agy)
     // directly by matching running TTY processes against cmux terminal surfaces.
-    const ttyAgents = detectLiveAgentsByTty();
+    const ttyAgents = await detectLiveAgentsByTty();
     const activeSynthesizedKeys = new Set<string>();
     for (const surf of terminalSurfaces) {
       const key = `${surf.workspaceId}:${surf.surfaceId}`;
@@ -696,7 +786,7 @@ function pollCmuxLiveAgents(): LiveAgentSession[] {
         sessionId: matchingHist?.sessionId ?? `surface:${surf.surfaceId}`,
         agent: proc.agent,
         displayName: proc.displayName,
-        lifecycle: "running",
+        lifecycle: "attached",
         workspaceId: surf.workspaceId,
         workspaceName: surf.workspaceName,
         surfaceId: surf.surfaceId,
@@ -712,6 +802,8 @@ function pollCmuxLiveAgents(): LiveAgentSession[] {
     const nextList = Array.from(bySurface.values()).sort(
       (a, b) => (b.selected ? 1 : 0) - (a.selected ? 1 : 0) || b.updatedAt - a.updatedAt,
     );
+    cachedCmuxWorkspaceNames = nextNameMap;
+    cachedCmuxTerminalSurfaceIds = new Set(terminalSurfaces.map((s) => s.surfaceId));
     cachedLiveAgents = nextList;
     return nextList;
   } catch {
@@ -725,8 +817,8 @@ function liveAgentsSignature(agents: LiveAgentSession[]): string {
   );
 }
 
-function refreshLiveAgentsAndBroadcast() {
-  pollCmuxLiveAgents();
+async function refreshLiveAgentsAndBroadcast() {
+  await pollCmuxLiveAgents();
   const sig = liveAgentsSignature(cachedLiveAgents);
   if (sig !== lastLiveAgentsSig) {
     lastLiveAgentsSig = sig;
@@ -734,9 +826,8 @@ function refreshLiveAgentsAndBroadcast() {
   }
 }
 
-if (DEFAULT_PORT === 4747) {
-  pollCmuxLiveAgents();
-  lastLiveAgentsSig = liveAgentsSignature(cachedLiveAgents);
+if (process.env.MAISTRO_DISABLE_POLL !== "1") {
+  void refreshLiveAgentsAndBroadcast();
 
   // React immediately when cmux agent hook session files update
   const cmuxTermDir = join(homedir(), ".cmuxterm");
@@ -802,7 +893,7 @@ function buildStatePayload(
     version: PALETTE_VERSION,
     userName: loadConfig().userName,
     uiBuildHash: currentUiBuildHash,
-    screens: store.listScreens({ includeArchived: true, limit: 200, order: "asc" }).map(attachWaiterStatus),
+    screens: store.listInboxScreens().map(attachWaiterStatus),
     workspaces: store.listWorkspaces(false),
     liveAgents: cachedLiveAgents,
     notifications: store.listNotifications(40),
@@ -816,18 +907,21 @@ function buildStatePayload(
 
 function broadcastState(focusId?: string, focusWorkspace?: string, chimeMode?: "ask" | "show") {
   if (browserSockets.size === 0) return;
-  const basePayload = JSON.stringify(buildStatePayload());
-  const focusedPayload =
-    focusId && focusWorkspace
-      ? JSON.stringify(buildStatePayload(focusId, focusWorkspace, chimeMode))
-      : basePayload;
-
+  const snapshot = buildStatePayload();
+  let basePayload: string | undefined;
+  let focusedPayload: string | undefined;
   for (const ws of browserSockets) {
     const matches = Boolean(
       focusId && focusWorkspace && (ws.data.workspace === "*" || ws.data.workspace === focusWorkspace),
     );
     try {
-      ws.send(matches ? focusedPayload : basePayload);
+      if (matches) {
+        focusedPayload ??= JSON.stringify({ ...snapshot, focusId, focusWorkspace, chimeMode });
+        ws.send(focusedPayload);
+      } else {
+        basePayload ??= JSON.stringify(snapshot);
+        ws.send(basePayload);
+      }
     } catch {}
   }
 }
@@ -851,8 +945,13 @@ function serveStaticAsset(pathname: string): Response | null {
 
   try {
     if (existsSync(candidate) && statSync(candidate).isFile()) {
+      const isHashedImmutable = /^(app|chunk|asset)\.[a-z0-9]{6,}\./i.test(basename(candidate));
       return new Response(Bun.file(candidate), {
-        headers: { "Cache-Control": "no-store" },
+        headers: {
+          "Cache-Control": isHashedImmutable
+            ? "public, max-age=31536000, immutable"
+            : "no-store",
+        },
       });
     }
   } catch {}
@@ -880,6 +979,9 @@ function parseLimitParam(raw: string | null): number | undefined {
   const n = Number(raw);
   return Number.isFinite(n) && n > 0 ? Math.floor(n) : undefined;
 }
+
+const SKILLS_CACHE_TTL_MS = 20_000;
+let cachedSkillsIndex: { key: string; expiresAt: number; items: Array<{ name: string; description: string; source: string }> } | null = null;
 
 let server: ReturnType<typeof Bun.serve<WsData>>;
 try {
@@ -957,56 +1059,71 @@ try {
         }
 
         const cfg = loadConfig();
-        const scanDirs: Array<{ dir: string; source: string }> = [
-          { dir: join(home, ".agents", "skills"), source: "agents" },
-          { dir: join(home, ".claude", "skills"), source: "claude" },
-          { dir: join(home, ".codex", "skills"), source: "codex" },
-        ];
-        if (repoPath) {
-          scanDirs.unshift({ dir: join(repoPath, ".agents", "skills"), source: "project" });
-        }
-        for (const extra of cfg.extraSkillDirs) {
-          const resolvedExtra = resolve(extra.replace(/^~(?=$|\/)/, home));
-          if (!existsSync(resolvedExtra)) continue;
-          if (resolvedExtra.endsWith("/plugins")) {
+        const cacheKey = `${repoPath || ""}|${cfg.extraSkillDirs.join(",")}`;
+        let allSkills: SkillMeta[];
+
+        if (cachedSkillsIndex && cachedSkillsIndex.key === cacheKey && cachedSkillsIndex.expiresAt > Date.now()) {
+          allSkills = cachedSkillsIndex.items;
+        } else {
+          const scanDirs: Array<{ dir: string; source: string }> = [
+            { dir: join(home, ".agents", "skills"), source: "agents" },
+            { dir: join(home, ".claude", "skills"), source: "claude" },
+            { dir: join(home, ".codex", "skills"), source: "codex" },
+            { dir: join(home, ".gemini", "skills"), source: "gemini" },
+          ];
+          if (repoPath) {
+            scanDirs.unshift({ dir: join(repoPath, ".agents", "skills"), source: "project" });
+          }
+          for (const extra of cfg.extraSkillDirs) {
+            const resolvedExtra = resolve(extra.replace(/^~(?=$|\/)/, home));
+            if (!existsSync(resolvedExtra)) continue;
+            if (resolvedExtra.endsWith("/plugins")) {
+              try {
+                for (const entry of readdirSync(resolvedExtra, { withFileTypes: true })) {
+                  if (!entry.isDirectory()) continue;
+                  const skillsDir = join(resolvedExtra, entry.name, "skills");
+                  if (existsSync(skillsDir)) {
+                    scanDirs.push({ dir: skillsDir, source: entry.name });
+                  }
+                }
+              } catch {}
+            } else {
+              scanDirs.push({ dir: resolvedExtra, source: basename(resolvedExtra) || "extra" });
+            }
+          }
+
+          const skillsMap = new Map<string, SkillMeta>();
+          for (const { dir, source } of scanDirs) {
+            if (!existsSync(dir)) continue;
             try {
-              for (const entry of readdirSync(resolvedExtra, { withFileTypes: true })) {
-                if (!entry.isDirectory()) continue;
-                const skillsDir = join(resolvedExtra, entry.name, "skills");
-                if (existsSync(skillsDir)) {
-                  scanDirs.push({ dir: skillsDir, source: entry.name });
+              for (const entry of readdirSync(dir, { withFileTypes: true })) {
+                if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
+                const skillFile = join(dir, entry.name, "SKILL.md");
+                if (!existsSync(skillFile)) continue;
+                const raw = readFileSync(skillFile, "utf8").slice(0, 1200);
+                const fmMatch = raw.match(/^---\s*\n([\s\S]*?)\n---/);
+                let name = entry.name;
+                let description = "";
+                if (fmMatch?.[1]) {
+                  const nMatch = fmMatch[1].match(/^name:\s*(.+)$/m);
+                  if (nMatch?.[1]) name = nMatch[1].trim().replace(/^["']|["']$/g, "");
+                  const dMatch = fmMatch[1].match(/^description:\s*(.+)$/m);
+                  if (dMatch?.[1]) description = dMatch[1].trim().replace(/^["']|["']$/g, "");
+                }
+                if (!skillsMap.has(name)) {
+                  skillsMap.set(name, { name, description, source });
                 }
               }
             } catch {}
-          } else {
-            scanDirs.push({ dir: resolvedExtra, source: basename(resolvedExtra) || "extra" });
           }
+          allSkills = Array.from(skillsMap.values());
+          cachedSkillsIndex = {
+            key: cacheKey,
+            expiresAt: Date.now() + SKILLS_CACHE_TTL_MS,
+            items: allSkills,
+          };
         }
-
-        const skillsMap = new Map<string, SkillMeta>();
-        for (const { dir, source } of scanDirs) {
-          if (!existsSync(dir)) continue;
-          try {
-            for (const entry of readdirSync(dir, { withFileTypes: true })) {
-              if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
-              const skillFile = join(dir, entry.name, "SKILL.md");
-              if (!existsSync(skillFile)) continue;
-              const raw = readFileSync(skillFile, "utf8").slice(0, 1200);
-              const fmMatch = raw.match(/^---\s*\n([\s\S]*?)\n---/);
-              let name = entry.name;
-              let description = "";
-              if (fmMatch?.[1]) {
-                const nMatch = fmMatch[1].match(/^name:\s*(.+)$/m);
-                if (nMatch?.[1]) name = nMatch[1].trim().replace(/^["']|["']$/g, "");
-                const dMatch = fmMatch[1].match(/^description:\s*(.+)$/m);
-                if (dMatch?.[1]) description = dMatch[1].trim().replace(/^["']|["']$/g, "");
-              }
-              if (!skillsMap.has(name)) {
-                skillsMap.set(name, { name, description, source });
-              }
-            }
-          } catch {}
-        }
+        const skillsMap = new Map<string, SkillMeta>(allSkills.map((s) => [s.name, s]));
 
         const stopWords = new Set([
           "the", "and", "for", "with", "that", "this", "from", "into", "your", "have",
@@ -1153,6 +1270,7 @@ try {
         try {
           mkdirSync(join(skillDir, "references"), { recursive: true });
           writeFileSync(skillPath, skillContent, "utf8");
+          cachedSkillsIndex = null;
         } catch (err) {
           return Response.json(
             { ok: false, error: err instanceof Error ? err.message : "Failed to write SKILL.md" },
@@ -1195,15 +1313,7 @@ try {
       }
 
       if (req.method === "GET" && pathname === "/api/deferred") {
-        const roots = new Set<string>();
-        roots.add(getStateDir());
-        for (const ws of store.listWorkspaces(true)) {
-          if (ws.repoPath && existsSync(ws.repoPath)) roots.add(ws.repoPath);
-        }
-        for (const s of store.listScreens({ includeArchived: true, limit: 200 })) {
-          if (s.repoPath && existsSync(s.repoPath)) roots.add(s.repoPath);
-          if (s.provenance?.cwd && existsSync(s.provenance.cwd)) roots.add(s.provenance.cwd);
-        }
+        const roots = [...new Set([getStateDir(), ...store.listDeferredRoots()].map((root) => resolve(root)))];
 
         const prioOrder: Record<string, number> = { p0: 0, p1: 1, p2: 2, p3: 3 };
         const items: Array<{
@@ -1216,46 +1326,45 @@ try {
           deferredAt?: string;
           body: string;
         }> = [];
-        const seenFiles = new Set<string>();
-
-        for (const root of roots) {
-          for (const folder of [".maistro/deferred"]) {
-            const dir = join(root, folder);
-            if (!existsSync(dir)) continue;
-            try {
-              for (const entry of readdirSync(dir, { withFileTypes: true })) {
-                if (!entry.isFile() || !entry.name.endsWith(".md")) continue;
-                const fp = resolve(join(dir, entry.name));
-                if (seenFiles.has(fp)) continue;
-                seenFiles.add(fp);
-                const raw = readFileSync(fp, "utf8");
-                const fmMatch = raw.match(/^---\s*\n([\s\S]*?)\n---\s*\n?([\s\S]*)$/);
-                const fm = fmMatch?.[1] ?? "";
-                const body = (fmMatch?.[2] ?? raw).trim();
-                const getField = (k: string) => {
-                  const m = fm.match(new RegExp(`^${k}:\\s*(.+)$`, "m"));
-                  return m?.[1]?.trim().replace(/^["']|["']$/g, "");
-                };
-                items.push({
-                  filePath: fp,
-                  title: getField("title") || entry.name.replace(/\.md$/, ""),
-                  workspace: getField("workspace") || root.split("/").pop() || "general",
-                  screenId: getField("screen_id"),
-                  itemId: getField("item_id"),
-                  priority: getField("priority") || "none",
-                  deferredAt: getField("deferred_at"),
-                  body,
-                });
-              }
-            } catch {}
+        // Bound concurrent reads and tolerate missing directories or files moved during a scan.
+        const scanRoot = async (root: string) => {
+          const dir = join(root, ".maistro/deferred");
+          const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
+          for (const entry of entries) {
+            if (!entry.isFile() || !entry.name.endsWith(".md")) continue;
+            const fp = join(dir, entry.name);
+            const raw = await readFile(fp, "utf8").catch(() => null);
+            if (raw === null) continue;
+            const fmMatch = raw.match(/^---\s*\n([\s\S]*?)\n---\s*\n?([\s\S]*)$/);
+            const fm = fmMatch?.[1] ?? "";
+            const body = (fmMatch?.[2] ?? raw).trim();
+            const getField = (k: string) => {
+              const m = fm.match(new RegExp(`^${k}:\\s*(.+)$`, "m"));
+              return m?.[1]?.trim().replace(/^["']|["']$/g, "");
+            };
+            items.push({
+              filePath: fp,
+              title: getField("title") || entry.name.replace(/\.md$/, ""),
+              workspace: getField("workspace") || root.split("/").pop() || "general",
+              screenId: getField("screen_id"),
+              itemId: getField("item_id"),
+              priority: getField("priority") || "none",
+              deferredAt: getField("deferred_at"),
+              body,
+            });
           }
+        };
+        const batchSize = 4;
+        for (let i = 0; i < roots.length; i += batchSize) {
+          await Promise.all(roots.slice(i, i + batchSize).map(scanRoot));
         }
 
         items.sort((a, b) => {
           const ar = prioOrder[a.priority.toLowerCase()] ?? 99;
           const br = prioOrder[b.priority.toLowerCase()] ?? 99;
           if (ar !== br) return ar - br;
-          return (Date.parse(b.deferredAt || "") || 0) - (Date.parse(a.deferredAt || "") || 0);
+          return (Date.parse(b.deferredAt || "") || 0) - (Date.parse(a.deferredAt || "") || 0)
+            || a.filePath.localeCompare(b.filePath);
         });
         return Response.json({ ok: true, items });
       }
@@ -1275,14 +1384,23 @@ try {
         ) {
           return Response.json({ ok: false, error: "Invalid deferred file path" }, { status: 400 });
         }
-        if (existsSync(fp)) {
-          Bun.spawnSync(["/usr/bin/env", "trash", fp], { stdout: "ignore", stderr: "ignore" });
+        try {
+          const file = await lstat(fp);
+          if (!file.isFile()) return Response.json({ ok: false, error: "Expected a Markdown file" }, { status: 400 });
+          const proc = Bun.spawn(["trash", fp], { stdout: "ignore", stderr: "ignore" });
+          if (await proc.exited !== 0 || existsSync(fp)) {
+            return Response.json({ ok: false, error: "Could not move this item to Trash. Check permissions and retry." }, { status: 500 });
+          }
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "ENOENT" || existsSync(fp)) {
+            return Response.json({ ok: false, error: "Trash unavailable. Check the file and retry." }, { status: 500 });
+          }
         }
         return Response.json({ ok: true });
       }
 
       if (req.method === "GET" && pathname === "/api/live-agents") {
-        const agents = pollCmuxLiveAgents();
+        const agents = await pollCmuxLiveAgents();
         return Response.json({ ok: true, agents });
       }
 
@@ -1331,6 +1449,13 @@ try {
           ok: true,
           workspaces: store.listWorkspaces(includeArchived),
         });
+      }
+
+      if (req.method === "GET" && pathname === "/api/inbox-history") {
+        const before = url.searchParams.get("before");
+        if (!before) return Response.json({ ok: false, error: "Missing before cursor" }, { status: 400 });
+        const { screens, hasMore } = store.listInboxHistory(before);
+        return Response.json({ ok: true, screens: screens.map(attachWaiterStatus), hasMore });
       }
 
       if (req.method === "GET" && pathname === "/api/screens") {
@@ -1437,12 +1562,19 @@ try {
 
         broadcastState(record.id, record.workspace, body.silent ? undefined : record.mode);
 
-        // Only open a new window/tab if mAIstro is not already open in any client.
-        if (!anyBrowserOpen && (!body.silent || body.open)) {
-          spawnQuiet(["/usr/bin/open", ...buildOpenUiArgs(pageUrl)]);
+        // Honor explicit --open even when mAIstro.app's WebView is hidden in the background (Cmd+W).
+        // Otherwise respect openBehavior ("ask" foregrounds ask & opens show in background via -g; "manual" skips auto-open).
+        const openBehavior = loadConfig().openBehavior;
+        if (process.env.MAISTRO_NO_OPEN !== "1") {
+          if (body.open) {
+            spawnQuiet(["/usr/bin/open", ...buildOpenUiArgs(pageUrl)]);
+          } else if (!anyBrowserOpen && !body.silent && openBehavior !== "manual") {
+            const openInBackground = mode === "show" && openBehavior === "ask";
+            spawnQuiet(["/usr/bin/open", ...buildOpenUiArgs(pageUrl, { background: openInBackground })]);
+          }
         }
 
-        if (!body.silent) {
+        if (!body.silent && process.env.MAISTRO_NO_OPEN !== "1") {
           notifyMac(record, pageUrl, false);
           setTimeout(() => {
             if (pendingBrowserChime?.screenId === record.id && store.getSoundEnabled()) {
@@ -1481,6 +1613,7 @@ try {
           return Response.json({ ok: false, error: "Expected { ids: string[], patch: object }" }, { status: 400 });
         }
         const records = store.bulkUpdateScreens(body.ids, body.patch);
+        for (const r of records) closeWaitersIfTerminal(r);
         broadcastState();
         return Response.json({ ok: true, updated: records.length, screens: records.map(attachWaiterStatus) });
       }
@@ -1501,13 +1634,14 @@ try {
             : 15_000;
         const workspace = typeof body?.workspace === "string" ? body.workspace : undefined;
         const ids = store.pruneStalePending(getActiveWaiterIds(), { minAgeMs, workspace });
+        for (const prunedId of ids) closeWaitersForScreen(prunedId, "dismissed");
         if (ids.length > 0) broadcastState();
         return Response.json({ ok: true, pruned: ids.length, ids });
       }
 
       if (req.method === "POST" && pathname === "/api/screens/sweep-done") {
+        const liveAgents = await pollCmuxLiveAgents();
         const activeWaiters = getActiveWaiterIds();
-        const liveAgents = pollCmuxLiveAgents();
         const liveSurfaceIds = new Set(liveAgents.map((a) => a.surfaceId).filter(Boolean));
         const liveSessionIds = new Set(liveAgents.map((a) => a.sessionId).filter(Boolean));
         const allScreens = store.listScreens({ includeArchived: false, limit: 250, order: "desc" });
@@ -1531,13 +1665,7 @@ try {
           let confidence: "high" | "medium" = "medium";
           const hasWaiter = activeWaiters.has(s.id);
           const blocks = Array.isArray(s.spec.blocks) ? (s.spec.blocks as PaletteBlock[]) : [];
-          const overrides = s.actionableOverrides ?? {};
-          const actionable = blocks.filter((b) => {
-            if (typeof overrides[b.id] === "boolean") return overrides[b.id];
-            if (typeof b.actionable === "boolean") return b.actionable;
-            return b.kind === "task" || b.kind === "choice" || b.kind === "checklist" || b.kind === "diff";
-          });
-          const tracked = actionable.length > 0 ? actionable : blocks;
+          const { actionable, tracked } = classifyBlocks(blocks, s.actionableOverrides);
           const itemStates = s.itemStates ?? {};
           const stateVals = Object.values(itemStates);
           const ageMs = now - (s.updatedAt || s.createdAt);
@@ -1720,8 +1848,9 @@ try {
           }
           const MAX_PREVIEW_BYTES = 512 * 1024;
           const truncated = st.size > MAX_PREVIEW_BYTES;
-          const buf = readFileSync(expanded);
-          const slice = truncated ? buf.subarray(0, MAX_PREVIEW_BYTES) : buf;
+          const sliceLen = Math.min(st.size, MAX_PREVIEW_BYTES);
+          const ab = sliceLen > 0 ? await Bun.file(expanded).slice(0, sliceLen).arrayBuffer() : new ArrayBuffer(0);
+          const slice = Buffer.from(ab);
           // Quick binary check (NUL byte in first 8KB)
           const probe = slice.subarray(0, Math.min(slice.length, 8192));
           if (probe.includes(0)) {
@@ -1963,7 +2092,7 @@ try {
           (cmuxSurfaceId || cmuxWorkspaceId) &&
           cmuxBin
         ) {
-          const liveAgents = pollCmuxLiveAgents();
+          const liveAgents = await pollCmuxLiveAgents();
           const liveMatch = liveAgents.find(
             (a) =>
               (cmuxSurfaceId && a.surfaceId === cmuxSurfaceId) ||
@@ -2072,7 +2201,9 @@ try {
             author: replyAuthor,
           });
         }
-        broadcastState();
+        const message = updated.itemThreads?.[itemId]?.find(m => m.id === messageId);
+        if (body.streaming && message) broadcastReply({ type: "reply", screenId, itemId, message });
+        else broadcastState();
         return Response.json({ ok: true, messageId, screen: attachWaiterStatus(updated) });
       }
 
@@ -2352,8 +2483,27 @@ try {
 
         const cmuxBin = getCmuxBin();
         if (body.dispatchCmux !== false && cmuxTarget && cmuxBin) {
+          let effectiveHarness = harness;
+          if (!supportsCmuxHookWake(effectiveHarness) && cmuxSurfaceId) {
+            const liveAgents = await pollCmuxLiveAgents();
+            const liveOnSurface = liveAgents.find((a) => a.surfaceId === cmuxSurfaceId);
+            if (liveOnSurface) {
+              effectiveHarness = liveOnSurface.agent || effectiveHarness;
+            } else if (cachedCmuxTerminalSurfaceIds.has(cmuxSurfaceId)) {
+              markItemsState("queued", "queued");
+              broadcastState();
+              return Response.json({
+                ok: true,
+                dispatched: "queued",
+                target: cmuxTarget,
+                prompt,
+                warning: "Agent is no longer running in that cmux pane — queued & copied prompt instead of pasting into shell.",
+              });
+            }
+          }
+
           const res = dispatchToCmux(cmuxBin, {
-            harness,
+            harness: effectiveHarness,
             target: cmuxTarget,
             workspaceId: cmuxWorkspaceId,
             surfaceId: cmuxSurfaceId,
@@ -2400,6 +2550,7 @@ try {
         if (!updated) {
           return Response.json({ ok: false, error: "Screen not found" }, { status: 404 });
         }
+        closeWaitersIfTerminal(updated);
         broadcastState();
         return Response.json({ ok: true, screen: updated });
       }
@@ -2429,6 +2580,7 @@ try {
         if (!updated) {
           return Response.json({ ok: false, error: "Screen not found" }, { status: 404 });
         }
+        closeWaitersIfTerminal(updated);
         const stateVals = patch.itemStates
           ? Object.values(patch.itemStates).filter((v): v is NonNullable<typeof v> => Boolean(v))
           : [];
@@ -2548,7 +2700,7 @@ try {
         const cmuxWorkspaceId = screen.provenance?.cmuxWorkspaceId?.trim();
         const cmuxBin = getCmuxBin();
         if ((cmuxSurfaceId || cmuxWorkspaceId) && cmuxBin) {
-          const liveAgents = pollCmuxLiveAgents();
+          const liveAgents = await pollCmuxLiveAgents();
           const liveMatch = liveAgents.find(
             (a) =>
               (cmuxSurfaceId && a.surfaceId === cmuxSurfaceId) ||
@@ -2675,9 +2827,8 @@ try {
       open(ws) {
         if (ws.data.role === "browser") {
           browserSockets.add(ws);
-          if (DEFAULT_PORT === 4747) {
-            pollCmuxLiveAgents();
-            lastLiveAgentsSig = liveAgentsSignature(cachedLiveAgents);
+          if (process.env.MAISTRO_DISABLE_POLL !== "1") {
+            void refreshLiveAgentsAndBroadcast();
           }
           let focusId: string | undefined;
           let focusWorkspace: string | undefined;
@@ -2699,6 +2850,17 @@ try {
             ws.send(JSON.stringify({ type: "answered", screenId: existing.id, response: existing.response }));
             store.markDelivered(existing.id);
             broadcastState();
+            ws.close();
+            return;
+          }
+          if (existing && isTerminalForWaiter(existing)) {
+            ws.send(
+              JSON.stringify({
+                type: "closed",
+                screenId: existing.id,
+                status: existing.archivedAt ? "archived" : existing.status,
+              }),
+            );
             ws.close();
             return;
           }
@@ -2748,7 +2910,10 @@ try {
 
         if (msg.type === "archive" && msg.screenId) {
           const updated = store.setArchived(msg.screenId, true);
-          if (updated) broadcastState();
+          if (updated) {
+            closeWaitersIfTerminal(updated);
+            broadcastState();
+          }
           return;
         }
 
@@ -2760,12 +2925,16 @@ try {
 
         if (msg.type === "update_screen" && msg.screenId && msg.patch && typeof msg.patch === "object") {
           const updated = store.updateScreen(msg.screenId, msg.patch);
-          if (updated) broadcastState();
+          if (updated) {
+            closeWaitersIfTerminal(updated);
+            broadcastState();
+          }
           return;
         }
 
         if (msg.type === "bulk_update" && Array.isArray(msg.ids) && msg.patch && typeof msg.patch === "object") {
           const updated = store.bulkUpdateScreens(msg.ids, msg.patch);
+          for (const r of updated) closeWaitersIfTerminal(r);
           if (updated.length > 0) broadcastState();
           return;
         }
@@ -2775,6 +2944,7 @@ try {
             minAgeMs: typeof msg.minAgeMs === "number" ? msg.minAgeMs : undefined,
             workspace: typeof msg.workspace === "string" ? msg.workspace : undefined,
           });
+          for (const prunedId of ids) closeWaitersForScreen(prunedId, "dismissed");
           if (ids.length > 0) broadcastState();
           return;
         }

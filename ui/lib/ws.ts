@@ -1,3 +1,4 @@
+import type { ReplyUpdate } from "../../src/replies.ts";
 import type {
   AttachmentRef,
   ScreenResponse,
@@ -16,6 +17,36 @@ export interface ScreenDraft {
 }
 
 const DRAFT_PREFIX = "maistro:draft:";
+const MAX_DRAFTS = 100;
+const MAX_DRAFT_AGE_MS = 30 * 24 * 60 * 60 * 1000;
+let draftGcDone = false;
+
+function pruneStoredDrafts(): void {
+  try {
+    const now = Date.now();
+    const entries: Array<{ key: string; updatedAt: number }> = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (!key || !key.startsWith(DRAFT_PREFIX)) continue;
+      let updatedAt = 0;
+      try {
+        const parsed = JSON.parse(localStorage.getItem(key) || "{}") as { updatedAt?: number };
+        updatedAt = typeof parsed.updatedAt === "number" ? parsed.updatedAt : 0;
+      } catch {}
+      if (updatedAt > 0 && now - updatedAt > MAX_DRAFT_AGE_MS) {
+        entries.push({ key, updatedAt: -1 });
+      } else {
+        entries.push({ key, updatedAt });
+      }
+    }
+    const expired = entries.filter((e) => e.updatedAt === -1);
+    for (const e of expired) localStorage.removeItem(e.key);
+    const active = entries.filter((e) => e.updatedAt >= 0).sort((a, b) => b.updatedAt - a.updatedAt);
+    for (const e of active.slice(MAX_DRAFTS)) {
+      localStorage.removeItem(e.key);
+    }
+  } catch {}
+}
 
 export function loadDraft(screenId: string): ScreenDraft | null {
   try {
@@ -36,10 +67,19 @@ export function loadDraft(screenId: string): ScreenDraft | null {
 
 export function saveDraft(screenId: string, draft: Omit<ScreenDraft, "updatedAt">): void {
   try {
+    if (!draftGcDone) {
+      draftGcDone = true;
+      pruneStoredDrafts();
+    }
     const payload: ScreenDraft = { ...draft, updatedAt: Date.now() };
     localStorage.setItem(`${DRAFT_PREFIX}${screenId}`, JSON.stringify(payload));
   } catch {
-    // Ignore storage quota errors
+    // Evict oldest drafts once on quota failure and retry
+    pruneStoredDrafts();
+    try {
+      const payload: ScreenDraft = { ...draft, updatedAt: Date.now() };
+      localStorage.setItem(`${DRAFT_PREFIX}${screenId}`, JSON.stringify(payload));
+    } catch {}
   }
 }
 
@@ -178,7 +218,7 @@ export async function openArtifact(
 
 export async function pruneStale(
   workspace?: string,
-  minAgeMs = 0,
+  minAgeMs = 3000,
 ): Promise<{ ok: boolean; pruned?: number; error?: string }> {
   try {
     const res = await fetch("/api/screens/prune-stale", {
@@ -496,6 +536,7 @@ export async function deferItem(
 }
 
 export interface PaletteWsCallbacks {
+  onReply: (update: ReplyUpdate) => void;
   onState: (state: StateBroadcast) => void;
   onStatus: (status: WsConnectionStatus) => void;
 }
@@ -604,7 +645,7 @@ export class PaletteWsClient {
     socket.onopen = () => {
       this.attempts = 0;
       this.callbacks.onStatus("connected");
-      this.send({ type: "subscribe", workspace: this.workspace });
+      // Server sends initial state snapshot immediately on upgrade using ?workspace=...
       this.pingTimer = window.setInterval(() => {
         this.send({ type: "ping" });
       }, 25_000);
@@ -613,6 +654,10 @@ export class PaletteWsClient {
     socket.onmessage = (event) => {
       try {
         const msg = JSON.parse(String(event.data)) as Partial<Omit<StateBroadcast, "type">> & { type?: string };
+        if (msg.type === "reply") {
+          this.callbacks.onReply(msg as ReplyUpdate);
+          return;
+        }
         if (msg.type === "reload") {
           window.location.reload();
           return;

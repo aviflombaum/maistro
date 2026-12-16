@@ -17,6 +17,7 @@
     "build:ui": "bun run scripts/build-ui.ts",
     "build:app": "bun run scripts/build-app.ts",
     "install:app": "bun run scripts/build-app.ts --install",
+    "dev": "bun scripts/dev.ts",
     "dev:ui": "bun run scripts/watch-ui.ts",
     "typecheck": "tsc --noEmit",
     "test": "bun test"

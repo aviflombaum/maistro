@@ -1,4 +1,5 @@
 import Cocoa
+import ServiceManagement
 import WebKit
 
 /// Transparent native drag handle placed in the top traffic-light inset strip
@@ -22,8 +23,10 @@ final class MaistroAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
     private var statusItem: NSStatusItem?
     private var statusMenu: NSMenu!
     private var statusSummaryMenuItem: NSMenuItem!
+    private var launchAtLoginMenuItem: NSMenuItem?
     private var titleObservation: NSKeyValueObservation?
     private var pendingURL: URL?
+    private var pendingOpenInBackground = false
     private var lastTargetURL: URL
     private var retryTimer: Timer?
     private var isShowingOfflinePage = false
@@ -34,7 +37,11 @@ final class MaistroAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
 
     override init() {
         let env = ProcessInfo.processInfo.environment
-        let port = env["MAISTRO_PORT"] ?? "4747"
+        struct Config: Decodable { let port: Int? }
+        let configURL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/maistro/config.json")
+        let config = (try? Data(contentsOf: configURL)).flatMap { try? JSONDecoder().decode(Config.self, from: $0) }
+        let port = [env["MAISTRO_PORT"].flatMap(Int.init), config?.port]
+            .compactMap { $0 }.first { (1...65535).contains($0) } ?? 4747
         let rawBase = env["MAISTRO_URL"] ?? "http://127.0.0.1:\(port)/"
         let parsedBase = URL(string: rawBase) ?? URL(string: "http://127.0.0.1:4747/")!
         self.baseURL = parsedBase
@@ -58,13 +65,24 @@ final class MaistroAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
 
     // MARK: - App Lifecycle
 
+    private func isLaunchedAsLoginItem() -> Bool {
+        guard let event = NSAppleEventManager.shared().currentAppleEvent else { return false }
+        guard event.eventID == kAEOpenApplication else { return false }
+        return event.paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue == keyAELaunchedAsLogInItem
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         buildMainMenu()
         buildStatusItem()
         buildWindow()
 
+        let startInBackground =
+            CommandLine.arguments.contains("--background") ||
+            isLaunchedAsLoginItem() ||
+            pendingOpenInBackground
+
         // Support passing a URL directly via CLI args (e.g. `open -a mAIstro --args http://127.0.0.1:4747/w/foo`)
-        for arg in CommandLine.arguments.dropFirst() {
+        for arg in CommandLine.arguments.dropFirst() where arg != "--background" {
             if let resolved = resolveIncomingURL(from: arg) {
                 pendingURL = resolved
                 break
@@ -73,10 +91,13 @@ final class MaistroAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
 
         let initialURL = pendingURL ?? baseURL
         pendingURL = nil
+        pendingOpenInBackground = false
         navigate(to: initialURL)
 
-        window.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        if !startInBackground {
+            window.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+        }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -85,15 +106,25 @@ final class MaistroAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
-        guard let first = urls.first, let target = resolveIncomingURL(from: first) else {
+        guard let first = urls.first else {
             showAndFocusWindow()
+            return
+        }
+        let isBackground = isBackgroundDeepLink(first)
+        guard let target = resolveIncomingURL(from: first) else {
+            if !isBackground {
+                showAndFocusWindow()
+            }
             return
         }
         if webView != nil {
             navigate(to: target)
-            showAndFocusWindow()
+            if !isBackground {
+                showAndFocusWindow()
+            }
         } else {
             pendingURL = target
+            pendingOpenInBackground = isBackground
         }
     }
 
@@ -144,11 +175,42 @@ final class MaistroAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
         menu.addItem(.separator())
         menu.addItem(withTitle: "Reload UI", action: #selector(reloadPage(_:)), keyEquivalent: "r")
         menu.addItem(withTitle: "Open in Default Browser", action: #selector(openInBrowser(_:)), keyEquivalent: "")
+        let loginItem = NSMenuItem(
+            title: "Launch at Login (Menu Bar)",
+            action: #selector(toggleLaunchAtLogin(_:)),
+            keyEquivalent: ""
+        )
+        loginItem.target = self
+        launchAtLoginMenuItem = loginItem
+        menu.addItem(loginItem)
         menu.addItem(.separator())
         menu.addItem(withTitle: "Quit mAIstro", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
 
         statusMenu = menu
+        refreshLaunchAtLoginMenuState()
         updateStatusItemBadge()
+    }
+
+    private func refreshLaunchAtLoginMenuState() {
+        let enabled = SMAppService.mainApp.status == .enabled
+        launchAtLoginMenuItem?.state = enabled ? .on : .off
+    }
+
+    @objc private func toggleLaunchAtLogin(_ sender: NSMenuItem) {
+        do {
+            if SMAppService.mainApp.status == .enabled {
+                try SMAppService.mainApp.unregister()
+            } else {
+                try SMAppService.mainApp.register()
+            }
+        } catch {
+            let alert = NSAlert()
+            alert.messageText = "Could not update Launch at Login"
+            alert.informativeText = error.localizedDescription
+            alert.alertStyle = .warning
+            alert.runModal()
+        }
+        refreshLaunchAtLoginMenuState()
     }
 
     @objc private func statusItemClicked(_ sender: NSStatusBarButton) {
@@ -158,6 +220,7 @@ final class MaistroAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
             || (event?.modifierFlags.contains(.option) == true)
 
         if isRightClick {
+            refreshLaunchAtLoginMenuState()
             if let item = statusItem {
                 item.menu = statusMenu
                 item.button?.performClick(nil)
@@ -360,9 +423,32 @@ final class MaistroAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
 
     // MARK: - Navigation & Deep Linking
 
+    private func isBackgroundDeepLink(_ url: URL) -> Bool {
+        guard url.scheme?.lowercased() == "maistro",
+              let comps = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+            return false
+        }
+        return comps.queryItems?.contains(where: { $0.name == "bg" && ($0.value == "1" || $0.value == "true") }) == true
+    }
+
     private func resolveIncomingURL(from raw: String) -> URL? {
         guard let url = URL(string: raw) else { return nil }
         return resolveIncomingURL(from: url)
+    }
+
+    private func matchesBaseOrigin(_ url: URL) -> Bool {
+        guard let host = url.host, allowedHosts.contains(host) else { return false }
+        let incomingPort = url.port ?? (url.scheme?.lowercased() == "https" ? 443 : 80)
+        let expectedPort = baseURL.port ?? (baseURL.scheme?.lowercased() == "https" ? 443 : 80)
+        return incomingPort == expectedPort
+    }
+
+    private func rewriteOntoBase(_ url: URL) -> URL {
+        var target = URLComponents(url: baseURL, resolvingAgainstBaseURL: false)
+        target?.path = url.path.isEmpty ? "/" : url.path
+        target?.query = url.query
+        target?.fragment = url.fragment
+        return target?.url ?? baseURL
     }
 
     private func resolveIncomingURL(from url: URL) -> URL? {
@@ -370,7 +456,7 @@ final class MaistroAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
 
         if scheme == "http" || scheme == "https" {
             guard let host = url.host, allowedHosts.contains(host) else { return nil }
-            return url
+            return matchesBaseOrigin(url) ? url : rewriteOntoBase(url)
         }
 
         if scheme == "maistro" {
@@ -379,6 +465,10 @@ final class MaistroAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
                let inner = URL(string: encoded),
                let innerHost = inner.host,
                allowedHosts.contains(innerHost) {
+                // Ignore ephemeral test-daemon deep links targeting a different port so they never strand the live app
+                if !matchesBaseOrigin(inner) {
+                    return nil
+                }
                 return inner
             }
 
@@ -400,6 +490,23 @@ final class MaistroAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
     private func navigate(to url: URL) {
         retryTimer?.invalidate()
         retryTimer = nil
+
+        if !isShowingOfflinePage,
+           let current = webView?.url,
+           matchesBaseOrigin(current),
+           matchesBaseOrigin(url) {
+            lastTargetURL = url
+            var rel = url.path.isEmpty ? "/" : url.path
+            if let q = url.query, !q.isEmpty { rel += "?\(q)" }
+            if let f = url.fragment, !f.isEmpty { rel += "#\(f)" }
+            if let encoded = try? JSONEncoder().encode(rel),
+               let jsonLiteral = String(data: encoded, encoding: .utf8) {
+                let js = "if (window.location.pathname + window.location.search + window.location.hash !== \(jsonLiteral)) { window.history.pushState({}, '', \(jsonLiteral)); window.dispatchEvent(new PopStateEvent('popstate')); }"
+                webView.evaluateJavaScript(js, completionHandler: nil)
+                return
+            }
+        }
+
         isShowingOfflinePage = false
         lastTargetURL = url
         webView.load(URLRequest(url: url))
@@ -451,6 +558,30 @@ final class MaistroAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
             return
         }
 
+        if url.scheme == "maistro-recovery" {
+            decisionHandler(.cancel)
+            guard isShowingOfflinePage, navigationAction.navigationType == .linkActivated else { return }
+            if url.host == "doctor" {
+                let port = baseURL.port ?? 4747
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString("MAISTRO_PORT=\(port) maistro doctor --strict", forType: .string)
+            } else if url.host == "log" {
+                let home = FileManager.default.homeDirectoryForCurrentUser
+                let plist = home.appendingPathComponent("Library/LaunchAgents/dev.maistro.daemon.plist")
+                let installedPath = NSDictionary(contentsOf: plist)?["StandardErrorPath"] as? String
+                let state = ProcessInfo.processInfo.environment["MAISTRO_STATE_DIR"] ?? home.appendingPathComponent(".local/state/maistro").path
+                let log = URL(fileURLWithPath: installedPath ?? "\(state)/daemon.log")
+                if FileManager.default.fileExists(atPath: log.path) {
+                    NSWorkspace.shared.activateFileViewerSelecting([log])
+                } else {
+                    let alert = NSAlert()
+                    alert.messageText = "No daemon log found"
+                    alert.informativeText = log.path
+                    alert.beginSheetModal(for: window)
+                }
+            }
+            return
+        }
         if isLocalURL(url) {
             decisionHandler(.allow)
             return
@@ -504,6 +635,7 @@ final class MaistroAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
                 .card { text-align: center; max-width: 360px; padding: 28px; }
                 h1 { font-size: 16px; font-weight: 600; margin: 0 0 8px; }
                 p { font-size: 13px; color: #94a3b8; margin: 0; line-height: 1.5; }
+                a { color: #a5b4fc; }
                 code { font-size: 12px; color: #818cf8; }
               </style>
             </head>
@@ -511,6 +643,7 @@ final class MaistroAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
               <div class="card">
                 <h1>Connecting to mAIstro daemon…</h1>
                 <p>Waiting for <code>\(escapedURL)</code> to respond. Retrying automatically.</p>
+                <p style="margin-top:16px"><a href="maistro-recovery://doctor">Copy diagnostic command</a> · <a href="maistro-recovery://log">Reveal daemon log</a></p>
               </div>
             </body>
             </html>

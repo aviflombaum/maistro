@@ -1,10 +1,10 @@
 ---
 name: maistro
-version: 1.0.0
+version: 1.1.0
 description: mAIstro — persistent, zero-token WebSocket agent orchestration inbox and SQLite decision ledger (CLI: `maistro`) for interactive decisions, architecture reviews, audits, plans, flow diagrams, inline Q&A, and code diffs. Use instead of writing long Markdown responses/artifacts or multi-part terminal questions whenever presenting structured findings or asking the user to make design/plan decisions.
 ---
 
-# `mAIstro` (v1.0.0)
+# `mAIstro` (v1.1.0)
 
 `mAIstro` (`maistro`) is a persistent local daemon (`http://127.0.0.1:4747`) with a workspace-scoped triage inbox (`/w/<workspace>/<screenId>`) and a durable SQLite decision ledger (`~/.local/state/maistro/palette.db`).
 
@@ -14,6 +14,7 @@ description: mAIstro — persistent, zero-token WebSocket agent orchestration in
 - **Always pass provenance:** Always pass `--model "<model>" --effort "<effort>"` (or set `"model"` / `"effort"` in the JSON spec) on `ask` and `show` so the user sees which model & effort created every inbox message. Git repo, branch, cwd, harness, and cmux context are auto-captured.
 - **Stages & completion reporting (REQUIRED):** Items and screens move through stages: **Inbox** (`pending` / `shown` / `answered`) → **Queued** (`queued`) → **In Progress** (`running`) → **To Review** (`review`) → **Waiting** (`waiting`, delegated/blocked) / **Filed** (`filed`, done for now / reference) / **Done** (`done`) (plus `failed`, `deferred`, `superseded`, `dismissed`, and orthogonal `archived`). **Whenever you finish executing a dispatched item or screen, ALWAYS report the completion stage back to mAIstro** so it does not stay stuck in `In Progress` (pass no `itemId`s to `maistro review <screenId>` or include every dispatched `itemId`, plus `maistro update <screenId> --status review` when transitioning the whole screen), and **ALWAYS attach deliverables additively via `--artifact <absPath>` / `maistro artifact add`** (never replacing earlier briefs/docs):
   - **PR links (first-class, additive — never replaces docs/briefs):** Whenever work opens a GitHub PR, attach it via `maistro pr add <screenId> <prUrl> [--title "<short title>"] [--status open|draft|merged|closed]` (or `--pr <prUrl>` on `review`/`done`/`update`). Sub-items inherit the screen-level PR automatically; pass `--block <itemId>` on `maistro pr add` when a specific task has its own PR (which supersedes the screen-level PR for that task).
+  - Starting work approved in terminal chat (so **In Progress** stays accurate even when not dispatched from the UI): `maistro start <screenId> [itemId...] [--note "<what you're working on>"]`
   - Ready for the user's review (default for code/plan/doc work): `maistro review <screenId> [itemId...] --note "<brief summary>" [--artifact <absPath>]`
   - Fully finished (no review needed): `maistro done <screenId> [itemId...] --note "<brief summary>" [--artifact <absPath>]`
   - Delegated / waiting on someone else: `maistro waiting <screenId> [--note "<who/what>"]`
@@ -23,6 +24,12 @@ description: mAIstro — persistent, zero-token WebSocket agent orchestration in
   - Attach/unlink PR anytime (separate from artifacts): `maistro pr add <screenId> <prUrl> [--title "<label>"] [--block <itemId>] [--status open|draft|merged|closed]` / `maistro pr remove <screenId> <prIdOrUrl>`
 - **Optional screen priority:** Set `--priority p0|p1|p2|p3` on `ask`/`show`/`update` (or `"priority": "p1"` in the JSON spec). Explicit screen priority takes precedence over item priorities in Inbox sorting.
 - **Zero timeout, zero idle tokens:** `maistro ask` waits over a heartbeat WebSocket until the user submits or triggers execution, then prints `{ screenId, workspace, action?, selectedItems?, starredItems?, decisions, checklists, comments, note }` to stdout and exits `0`. `action` may be `"execute"`, `"execute_selected"`, `"research"`, `"review"`, or `"question"` (when `"question"`, post your answer back into the thread with `maistro reply <screenId> <itemId> --message-id <replyMessageId> "<answer>"`).
+
+## Opening screens
+
+- When presenting a decision or report for the user to view now, pass `--open` to `maistro ask` or `maistro show`, even if a tab is connected. The daemon runs macOS `open` with the screen’s native deep link when mAIstro is installed and falls back to HTTP when absent or `MAISTRO_BROWSER=1`. Open it only once.
+- For background progress and routine status changes, update the existing screen in place. If a new background screen is necessary, use `--silent` alone. Adding `--open` would still steal focus.
+- To reopen an existing screen on request, use `open "maistro://open?url=<percent-encoded-screen-URL>"` on macOS with the app installed. Encode the full HTTP URL with `encodeURIComponent`. Use the HTTP URL directly in browser mode or without the app. Respect `MAISTRO_NO_OPEN=1`.
 
 ## Reference Files (Read On Demand)
 
@@ -44,7 +51,8 @@ maistro show [file|-] [--workspace <slug>] [--tag <label>] [--priority p0|p1|p2|
 # Validate a JSON spec locally before pushing (exits 0 if valid, 1 with issues JSON)
 maistro validate [file|-]
 
-# Report stage completion after executing dispatched items (ALWAYS call when done, with --artifact for created docs!)
+# Report stage start & completion (ALWAYS call start when coding from chat, and review/done when finished!)
+maistro start <screenId> [itemId...] [--note "<summary>"]
 maistro review <screenId> [itemId...] [--note "<summary>"] [--artifact <path>...]
 maistro done <screenId> [itemId...] [--note "<summary>"] [--artifact <path>...]
 maistro waiting <screenId...> [--note "<summary>"]
@@ -71,7 +79,7 @@ maistro export [--workspace <slug>]
 ## Minimal `ask` Example
 
 ```bash
-maistro ask --model "claude-sonnet-4-6" --effort "high" <<'EOF'
+maistro ask --open --model "claude-sonnet-4-6" --effort "high" <<'EOF'
 {
   "title": "Storage Strategy",
   "subtitle": "Pick an option or click 💬 Comment on any block.",
@@ -93,4 +101,4 @@ EOF
 
 ## Communication Rule with the User
 
-When pushing a screen to `maistro`, keep your terminal/chat reply to **1–4 short lines** (point to what is on mAIstro; never duplicate the Markdown content in chat).
+When presenting a screen, keep your reply to **1–4 short lines** and include a Markdown link to the exact HTTP screen URL as a browser fallback. Use the `url` from `show` JSON or the URL printed to stderr by `ask` before it waits. Preserve the returned port, workspace and screen ID. Avoid repeating the screen content in chat.

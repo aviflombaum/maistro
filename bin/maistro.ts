@@ -1,14 +1,17 @@
 #!/usr/bin/env bun
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { accessSync, constants, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import pkg from "../package.json";
+import { classifyBlocks } from "../src/blocks.ts";
 import {
   slugifyWorkspace,
   type ArtifactInput,
   type DecisionEntry,
   type ItemPriority,
+  type PaletteBlock,
   type PrInput,
   type PrStatus,
   type ScreenProvenance,
@@ -17,12 +20,11 @@ import {
   type ScreenUpdatePatch,
   type WorkspaceSummary,
 } from "../src/types.ts";
-import { getDefaultPort, getStateDir } from "../src/config.ts";
-import { buildOpenUiArgs } from "../src/open-ui.ts";
-import { runDoctor, runSetup } from "../src/setup.ts";
+import { CONFIG_PATH, getDefaultPort, getStateDir } from "../src/config.ts";
+import { buildOpenUiArgs, findNativeAppPath } from "../src/open-ui.ts";
 import { validateSpec } from "../src/validate.ts";
 
-const VERSION = "1.1.0";
+const VERSION = pkg.version;
 const VALID_STATUSES = new Set<ScreenStatus>([
   "pending",
   "answered",
@@ -78,7 +80,15 @@ interface ParsedFlags {
   archived: boolean;
   limit?: number;
   markDelivered: boolean;
+  strict: boolean;
+  dryRun: boolean;
+  noOpen: boolean;
+  noStarters: boolean;
+  promptRouting?: boolean;
+  noPromptRouting: boolean;
   omakase: boolean;
+  follow: boolean;
+  purge: boolean;
   help: boolean;
 }
 
@@ -104,7 +114,14 @@ function parseCliArgs(argv: string[]): ParsedCli {
     undelivered: false,
     archived: false,
     markDelivered: false,
+    strict: false,
+    dryRun: false,
+    noOpen: false,
+    noStarters: false,
+    noPromptRouting: false,
     omakase: false,
+    follow: false,
+    purge: false,
     help: false,
   };
   const positional: string[] = [];
@@ -151,6 +168,18 @@ function parseCliArgs(argv: string[]): ParsedCli {
       flags.open = true;
     } else if (arg === "--silent") {
       flags.silent = true;
+    } else if (arg === "--strict") {
+      flags.strict = true;
+    } else if (arg === "--dry-run") {
+      flags.dryRun = true;
+    } else if (arg === "--no-open") {
+      flags.noOpen = true;
+    } else if (arg === "--no-starter-skills") {
+      flags.noStarters = true;
+    } else if (arg === "--prompt-routing") {
+      flags.promptRouting = true;
+    } else if (arg === "--no-prompt-routing") {
+      flags.noPromptRouting = true;
     } else if (arg === "--json") {
       flags.json = true;
     } else if (arg === "--undelivered") {
@@ -163,6 +192,10 @@ function parseCliArgs(argv: string[]): ParsedCli {
       flags.unarchive = true;
     } else if (arg === "--omakase" || arg === "--yes" || arg === "-y") {
       flags.omakase = true;
+    } else if (arg === "--follow" || arg === "-f") {
+      flags.follow = true;
+    } else if (arg === "--purge") {
+      flags.purge = true;
     } else if (arg === "--mark-delivered") {
       flags.markDelivered = true;
     } else if (arg === "--help" || arg === "-h") {
@@ -349,21 +382,15 @@ function detectContext(
 ): { workspace: string; repoPath: string; branch?: string; provenance: ScreenProvenance } {
   const cwd = process.cwd();
   let repoPath = cwd;
-  const top = spawnSync("git", ["rev-parse", "--show-toplevel"], {
-    encoding: "utf8",
-    stdio: ["ignore", "pipe", "ignore"],
-  });
-  if (top.status === 0 && top.stdout.trim()) {
-    repoPath = top.stdout.trim();
-  }
-
   let branch: string | undefined;
-  const br = spawnSync("git", ["rev-parse", "--abbrev-ref", "HEAD"], {
+  const gitInfo = spawnSync("git", ["rev-parse", "--show-toplevel", "--abbrev-ref", "HEAD"], {
     encoding: "utf8",
     stdio: ["ignore", "pipe", "ignore"],
   });
-  if (br.status === 0 && br.stdout.trim()) {
-    branch = br.stdout.trim();
+  if (gitInfo.status === 0 && gitInfo.stdout) {
+    const lines = gitInfo.stdout.trim().split(/\r?\n/);
+    if (lines[0]?.trim()) repoPath = lines[0].trim();
+    if (lines[1]?.trim()) branch = lines[1].trim();
   }
 
   const harness =
@@ -431,7 +458,24 @@ function guiDomain(): string {
   return `gui/${uid}`;
 }
 
+function resolveStableBunExecutable(): string {
+  const candidates = [
+    join(homedir(), ".local", "share", "mise", "shims", "bun"),
+    join(homedir(), ".bun", "bin", "bun"),
+    "/opt/homebrew/bin/bun",
+    "/usr/local/bin/bun",
+  ];
+  for (const candidate of candidates) {
+    try {
+      accessSync(candidate, constants.X_OK);
+      return candidate;
+    } catch {}
+  }
+  return process.execPath;
+}
+
 function buildLaunchdPlist(): string {
+  const bunBin = resolveStableBunExecutable();
   const pathEnv = [
     join(homedir(), ".local", "share", "mise", "shims"),
     join(homedir(), ".bun", "bin"),
@@ -448,7 +492,7 @@ function buildLaunchdPlist(): string {
   <string>${LAUNCHD_LABEL}</string>
   <key>ProgramArguments</key>
   <array>
-    <string>${xmlEscape(process.execPath)}</string>
+    <string>${xmlEscape(bunBin)}</string>
     <string>${xmlEscape(DAEMON_PATH)}</string>
   </array>
   <key>RunAtLoad</key>
@@ -468,7 +512,8 @@ function buildLaunchdPlist(): string {
     <key>HOME</key>
     <string>${xmlEscape(homedir())}</string>
     <key>MAISTRO_PORT</key>
-    <string>4747</string>
+    <string>${PORT}</string>
+    ${process.env.MAISTRO_STATE_DIR?.trim() ? `<key>MAISTRO_STATE_DIR</key><string>${xmlEscape(STATE_DIR)}</string>` : ""}
   </dict>
 </dict>
 </plist>
@@ -476,7 +521,10 @@ function buildLaunchdPlist(): string {
 }
 
 function tryKickstartLaunchd(): boolean {
-  if (process.platform !== "darwin" || PORT !== 4747 || !existsSync(LAUNCHD_PLIST)) return false;
+  if (process.platform !== "darwin" || !existsSync(LAUNCHD_PLIST)) return false;
+  const plist = readFileSync(LAUNCHD_PLIST, "utf8");
+  const installedPort = plist.match(/<key>MAISTRO_PORT<\/key>\s*<string>(\d+)<\/string>/)?.[1];
+  if (Number(installedPort) !== PORT) return false;
   const domain = guiDomain();
   const target = `${domain}/${LAUNCHD_LABEL}`;
   const kick = spawnSync("/bin/launchctl", ["kickstart", "-k", target], { stdio: "ignore" });
@@ -485,14 +533,72 @@ function tryKickstartLaunchd(): boolean {
   return boot.status === 0;
 }
 
-async function getStatus(): Promise<{ ok: boolean; browserClients?: number } | null> {
+interface DaemonStatusPayload {
+  ok: boolean;
+  version?: string;
+  userName?: string;
+  pid?: number;
+  uptimeMs?: number;
+  port?: number;
+  url?: string;
+  browserClients?: number;
+  screenCount?: number;
+  pendingCount?: number;
+  undeliveredCount?: number;
+  workspaceCount?: number;
+  persisted?: boolean;
+}
+
+let warnedDaemonVersionMismatch = false;
+
+async function getStatus(): Promise<DaemonStatusPayload | null> {
   try {
     const res = await fetch(`${BASE_HTTP}/api/status`, { signal: AbortSignal.timeout(600) });
     if (!res.ok) return null;
-    return (await res.json()) as { ok: boolean; browserClients?: number };
+    const st = (await res.json()) as DaemonStatusPayload;
+    if (st.version && st.version !== VERSION && !warnedDaemonVersionMismatch) {
+      warnedDaemonVersionMismatch = true;
+      process.stderr.write(
+        `[maistro] Notice: running daemon is v${st.version} while CLI is v${VERSION} — run 'maistro upgrade' or 'maistro stop' to reload.\n`,
+      );
+    }
+    return st;
   } catch {
     return null;
   }
+}
+
+async function apiFetch(path: string, init?: RequestInit): Promise<Response> {
+  const url = `${BASE_HTTP}${path}`;
+  try {
+    return await fetch(url, init);
+  } catch {
+    await ensureDaemon();
+    return await fetch(url, init);
+  }
+}
+
+function resolveArtifactPath(raw: string): string {
+  return /^https?:\/\//i.test(raw) || raw.startsWith("~") || isAbsolute(raw) ? raw : resolve(process.cwd(), raw);
+}
+
+function resolveArtifactInputs(paths: string[], opts: { blockId?: string; title?: string; addedBy: string }): ArtifactInput[] {
+  return paths.map((raw) => ({
+    path: resolveArtifactPath(raw),
+    ...(opts.title ? { title: opts.title } : {}),
+    ...(opts.blockId ? { blockId: opts.blockId } : {}),
+    addedBy: opts.addedBy,
+  }));
+}
+
+function resolvePrInputs(urls: string[], opts: { blockId?: string; title?: string; status?: PrStatus; addedBy: string }): PrInput[] {
+  return urls.map((raw) => ({
+    url: raw.trim(),
+    ...(opts.title ? { title: opts.title } : {}),
+    ...(opts.blockId ? { blockId: opts.blockId } : {}),
+    ...(opts.status ? { status: opts.status } : {}),
+    addedBy: opts.addedBy,
+  }));
 }
 
 async function ensureDaemon(): Promise<void> {
@@ -532,7 +638,7 @@ async function installLaunchd(): Promise<void> {
 
   const domain = guiDomain();
   const target = `${domain}/${LAUNCHD_LABEL}`;
-  // Stop any previously loaded LaunchAgent or ad-hoc daemon on 4747 so launchd owns the port cleanly
+  // Stop any previously loaded LaunchAgent or ad-hoc daemon on the configured port so launchd owns the port cleanly
   spawnSync("/bin/launchctl", ["bootout", target], { stdio: "ignore" });
   if (await getStatus()) {
     await fetch(`${BASE_HTTP}/api/stop`, { method: "POST" }).catch(() => {});
@@ -556,27 +662,88 @@ async function installLaunchd(): Promise<void> {
   throw new Error(`LaunchAgent installed at ${LAUNCHD_PLIST} but daemon did not answer on ${BASE_HTTP}`);
 }
 
-async function uninstallLaunchd(): Promise<void> {
-  if (process.platform !== "darwin") return;
-  const target = `${guiDomain()}/${LAUNCHD_LABEL}`;
-  spawnSync("/bin/launchctl", ["bootout", target], { stdio: "ignore" });
+async function uninstallLaunchd(opts: { purge?: boolean } = {}): Promise<void> {
+  if (process.platform === "darwin") {
+    const target = `${guiDomain()}/${LAUNCHD_LABEL}`;
+    spawnSync("/bin/launchctl", ["bootout", target], { stdio: "ignore" });
+  }
+  if (await getStatus()) {
+    await fetch(`${BASE_HTTP}/api/stop`, { method: "POST" }).catch(() => {});
+  }
   if (existsSync(LAUNCHD_PLIST)) {
     unlinkSync(LAUNCHD_PLIST);
   }
-  console.log("maistro LaunchAgent uninstalled.");
+  if (process.platform === "darwin") {
+    spawnSync("/usr/bin/osascript", ["-e", 'tell application "mAIstro" to quit'], { stdio: "ignore" });
+  }
+  const repoRoot = resolve(__dirname, "..");
+  for (const dir of [".agents", ".claude", ".codex", ".gemini"]) {
+    for (const skillName of ["maistro", "delegate-claude", "delegate-codex"]) {
+      const candidate = join(homedir(), dir, "skills", skillName);
+      try {
+        const st = lstatSync(candidate, { throwIfNoEntry: false });
+        if (!st?.isSymbolicLink()) continue;
+        const linkTarget = resolve(dirname(candidate), readlinkSync(candidate));
+        if (
+          skillName === "maistro" ||
+          linkTarget.startsWith(repoRoot) ||
+          linkTarget.startsWith(join(homedir(), ".agents", "skills", "delegate-"))
+        ) {
+          unlinkSync(candidate);
+        }
+      } catch {}
+    }
+  }
+
+  try {
+    const { removePromptRoutingBlocks } = await import("../src/setup.ts");
+    removePromptRoutingBlocks();
+  } catch {}
+
+  if (opts.purge) {
+    const trashTargets = [
+      findNativeAppPath(),
+      CONFIG_PATH,
+      STATE_DIR,
+    ].filter((p): p is string => Boolean(p && existsSync(p)));
+    if (trashTargets.length > 0 && existsSync("/usr/bin/trash")) {
+      spawnSync("/usr/bin/trash", trashTargets, { stdio: "ignore" });
+    }
+    console.log("maistro uninstalled (LaunchAgent, skill links, app, config, and state moved to Trash).");
+  } else {
+    console.log("maistro uninstalled (LaunchAgent & skill symlinks removed; ledger preserved — pass --purge to move app/state/config to Trash).");
+  }
 }
 
-async function readSpecInput(arg?: string): Promise<Record<string, unknown>> {
+function stripJsonCodeFences(raw: string): string {
+  const trimmed = raw.trim();
+  const fenced = trimmed.match(/^```(?:json|jsonc)?\s*\r?\n([\s\S]*?)\r?\n```\s*$/i);
+  return fenced?.[1] ? fenced[1].trim() : trimmed;
+}
+
+async function readSpecInput(arg: string | undefined, cmdName: string): Promise<Record<string, unknown>> {
   let raw = "";
   if (!arg || arg === "-") {
+    if (!arg && process.stdin.isTTY) {
+      throw new Error(
+        `No JSON spec file or stdin pipe provided to 'maistro ${cmdName}'. Pass a file path, pipe JSON via stdin, or pass '-' (Ctrl+D to end). Run 'maistro ${cmdName} --help' for an example.`,
+      );
+    }
     raw = await new Response(Bun.stdin.stream()).text();
   } else {
     raw = readFileSync(arg, "utf8");
   }
-  if (!raw.trim()) {
+  const cleaned = stripJsonCodeFences(raw);
+  if (!cleaned) {
     throw new Error("Empty JSON spec passed to maistro.");
   }
-  return JSON.parse(raw) as Record<string, unknown>;
+  try {
+    return JSON.parse(cleaned) as Record<string, unknown>;
+  } catch (err) {
+    throw new Error(
+      `Invalid JSON spec (${err instanceof Error ? err.message : "parse error"}). Run 'maistro validate' to check your spec syntax.`,
+    );
+  }
 }
 
 async function apiError(res: Response, action: string): Promise<Error> {
@@ -612,6 +779,10 @@ async function waitForAnswer(screenId: string): Promise<Record<string, unknown>>
               settled = true;
               ws.close();
               resolve(msg.response as Record<string, unknown>);
+            } else if (msg.type === "closed" && !settled) {
+              settled = true;
+              ws.close();
+              resolve({ action: "closed", status: typeof msg.status === "string" ? msg.status : "closed" });
             }
           } catch {}
         };
@@ -671,23 +842,130 @@ function printTable(headers: string[], rows: string[][]): void {
   }
 }
 
+const SUBCOMMANDS = [
+  "ask",
+  "show",
+  "validate",
+  "start",
+  "review",
+  "done",
+  "file",
+  "waiting",
+  "artifact",
+  "pr",
+  "item-state",
+  "reply",
+  "workspaces",
+  "history",
+  "get",
+  "wait",
+  "update",
+  "move",
+  "dismiss",
+  "prune-stale",
+  "search",
+  "archive",
+  "unarchive",
+  "export",
+  "open",
+  "setup",
+  "upgrade",
+  "doctor",
+  "install",
+  "uninstall",
+  "logs",
+  "completions",
+  "status",
+  "stop",
+  "version",
+];
+
+function printCompletions(shell: string): void {
+  const cmds = SUBCOMMANDS.join(" ");
+  if (shell === "bash") {
+    console.log(`_maistro_completions() {\n  local cur="\${COMP_WORDS[COMP_CWORD]}"\n  if [[ \${COMP_CWORD} -eq 1 ]]; then\n    COMPREPLY=( $(compgen -W "${cmds}" -- "$cur") )\n  fi\n}\ncomplete -F _maistro_completions maistro`);
+    return;
+  }
+  if (shell === "fish") {
+    for (const c of SUBCOMMANDS) {
+      console.log(`complete -c maistro -f -n "__fish_use_subcommand" -a "${c}"`);
+    }
+    return;
+  }
+  console.log(`#compdef maistro\n_maistro() {\n  local -a subcmds\n  subcmds=(${SUBCOMMANDS.map((c) => `'${c}'`).join(" ")})\n  _arguments '1:command:compadd -a subcmds' '*::arg:_files'\n}\ncompdef _maistro maistro`);
+}
+
+function printCommandHelp(topic?: string): boolean {
+  if (topic === "ask" || topic === "show") {
+    console.log(`maistro ${topic} [file|-] [options]
+
+${topic === "ask" ? "Push an interactive decision screen and wait over WebSocket for user response." : "Push a non-blocking visual status/context board and exit immediately."}
+
+Options:
+  --workspace, -w <slug>   Override workspace slug (defaults to git repo name)
+  --tag <label>            Attach a filterable tag
+  --priority, -p <p0..p3>  Explicit screen priority
+  --artifact, -a <path>    Attach local file or URL deliverable (repeatable)
+  --pr <prUrl>             Attach GitHub PR link (repeatable)
+  --model <name>           Model provenance badge (e.g. "claude-opus-4-6")
+  --effort <level>         Effort provenance badge (e.g. "high")
+  --harness <name>         Agent harness name ("claude", "codex", "antigravity")
+  --open                   Force-open / focus mAIstro.app (even if hidden via Cmd+W)
+  --silent                 Suppress chime, notification banner, and auto-open
+
+Example:
+  maistro ${topic} --model "claude-sonnet-4-6" --effort "high" <<'EOF'
+  {
+    "title": "Storage Strategy",
+    "blocks": [
+      {
+        "kind": "choice",
+        "id": "store",
+        "title": "Persistence Layer",
+        "options": [
+          { "value": "sqlite", "label": "SQLite (WAL)", "recommended": true },
+          { "value": "postgres", "label": "Postgres" }
+        ]
+      }
+    ]
+  }
+  EOF`);
+    return true;
+  }
+  if (topic === "start") {
+    console.log(`maistro start <screenId> [itemId...] [--note "<summary>"]
+
+Mark a screen's tracked task items (or specific itemId(s)) as In Progress ("running").
+Call this whenever the user approves work in terminal chat so mAIstro shows it in In Progress immediately.`);
+    return true;
+  }
+  if (topic === "pr") {
+    console.log(`maistro pr add <screenId> <prUrl> [--title "<label>"] [--block <itemId>] [--status open|draft|merged|closed]
+maistro pr remove <screenId> <prIdOrUrl>
+
+Attach or remove first-class GitHub PR links on a screen or specific task block.`);
+    return true;
+  }
+  return false;
+}
+
 function printHelp(): void {
   console.log(`maistro v${VERSION} — persistent zero-token WebSocket UI & decision ledger
 
 Commands:
-  maistro ask [file|-] [--workspace <slug>] [--tag <label>] [--priority p0|p1|p2|p3] [--artifact <path>]
-              [--model <name>] [--effort <level>] [--harness <name>] [--session <id>]
-              [--open] [--silent]
-      Push interactive screen, wait over WebSocket for Submit, print answer JSON
-  maistro show [file|-] [--workspace <slug>] [--tag <label>] [--priority p0|p1|p2|p3] [--artifact <path>]
-               [--model <name>] [--effort <level>] [--harness <name>] [--session <id>]
-               [--open] [--silent]
+  maistro ask [file|-] [--workspace <slug>] [--tag <label>] [--priority p0|p1|p2|p3] [--artifact <path>] [--pr <url>]
+              [--model <name>] [--effort <level>] [--harness <name>] [--session <id>] [--open] [--silent]
+      Push interactive screen, wait over WebSocket for Submit/Execute, print answer JSON
+  maistro show [file|-] [--workspace <slug>] [--tag <label>] [--priority p0|p1|p2|p3] [--artifact <path>] [--pr <url>]
+               [--model <name>] [--effort <level>] [--harness <name>] [--session <id>] [--open] [--silent]
       Push non-blocking visual board and print screen metadata JSON
   maistro validate [file|-]
-      Validate a palette JSON spec against the v2 schema (exit 0 if valid, 1 if invalid)
-  maistro review <screenId> [itemId...] [--note "<summary>"] [--artifact <path>...]
+      Validate a palette JSON spec against the schema (exit 0 if valid, 1 with hints if invalid)
+  maistro start <screenId> [itemId...] [--note "<summary>"]
+      Mark dispatched or chat-approved item(s) as In Progress ("running")
+  maistro review <screenId> [itemId...] [--note "<summary>"] [--artifact <path>...] [--pr <url>...]
       Mark dispatched item(s) or whole screen as To Review (ready for review)
-  maistro done <screenId> [itemId...] [--note "<summary>"] [--artifact <path>...]
+  maistro done <screenId> [itemId...] [--note "<summary>"] [--artifact <path>...] [--pr <url>...]
       Mark dispatched item(s) or whole screen as Done (moves to Finished)
   maistro file <screenId...> [--note "<summary>"]
       Mark screen(s) as Filed (done for now / kept for reference)
@@ -696,6 +974,9 @@ Commands:
   maistro artifact add <screenId> <path> [--title "<label>"] [--block <itemId>]
   maistro artifact remove <screenId> <artifactIdOrPath>
       Attach or remove a linked local file or URL artifact on a screen
+  maistro pr add <screenId> <prUrl> [--title "<label>"] [--block <itemId>] [--status open|draft|merged|closed]
+  maistro pr remove <screenId> <prIdOrUrl>
+      Attach or remove a linked GitHub PR on a screen or task item
   maistro item-state <screenId> <itemId> <running|queued|review|done|failed|deferred|clear> [--note "<summary>"]
       Set or clear the execution stage of a single item block
   maistro reply <screenId> <itemId> [--message-id <id>] [--author <name>] "<text>"
@@ -707,21 +988,19 @@ Commands:
                   [--undelivered] [--archived] [--limit N] [--json]
       List recorded screens from the SQLite decision ledger (pending* = live waiter)
   maistro get <screenId> [--mark-delivered] [--json]
-      Fetch a screen record and response JSON (optionally mark delivered)
+      Fetch a screen record and response (summary on TTY, full JSON with --json or when piped)
   maistro wait <screenId>
-      Re-attach to a pending screen (or return immediately if already answered)
-  maistro update <screenId> [--title T] [--workspace W]
-                 [--status pending|answered|shown|review|waiting|filed|done|superseded|dismissed]
-                 [--priority p0|p1|p2|p3|clear] [--artifact <path>...] [--remove-artifact <id|path>...]
-                 [--add-tag T] [--remove-tag T] [--note N]
-                 [--superseded-by ID] [--archive|--unarchive]
-      Update screen metadata, priority, artifacts, tags, status, notes, or archive state
+      Re-attach to a pending screen (or return immediately if already answered/closed)
+  maistro update <screenId> [--title T] [--workspace W] [--status ...] [--priority p0..p3|clear]
+                 [--artifact <path>...] [--remove-artifact <id|path>...] [--pr <url>...] [--remove-pr <id|url>...]
+                 [--add-tag T] [--remove-tag T] [--note N] [--superseded-by ID] [--archive|--unarchive]
+      Update screen metadata, priority, artifacts, PRs, tags, status, notes, or archive state
   maistro move <screenId...> --workspace <slug>
       Bulk-move one or more screens to another workspace
   maistro dismiss <screenId...>
       Bulk-mark one or more screens as dismissed
   maistro prune-stale [--workspace <slug>] [--min-age-ms <N>] [--json]
-      Dismiss disconnected pending screens with no active CLI waiter (default min-age-ms: 0)
+      Dismiss disconnected pending screens with no active CLI waiter (default min-age-ms: 3000)
   maistro search <query> [--workspace <slug>] [--limit N] [--json]
       Search past choices, checklists, comments, and notes
   maistro archive <screenId> | unarchive <screenId>
@@ -730,21 +1009,30 @@ Commands:
       Export Markdown decision log to stdout
   maistro open [workspace]
       Ensure daemon is running & open http://127.0.0.1:${PORT}/ (or /w/<workspace>)
-  maistro setup [--omakase]
+  maistro setup [--omakase] [--dry-run] [--no-open] [--no-starter-skills] [--prompt-routing|--no-prompt-routing]
       Interactive Omakase/Configure setup wizard (daemon, mAIstro.app, skills, config)
-  maistro doctor [--json]
-      Check macOS, cmux, daemon, LaunchAgent, mAIstro.app, and skill health
-  maistro install | uninstall
-      Install or remove macOS LaunchAgent (KeepAlive + RunAtLoad)
-  maistro status | stop | version
+  maistro upgrade
+      Rebuild UI & mAIstro.app and reload the running daemon after pulling updates
+  maistro doctor [--json] [--strict]
+      Check macOS, cmux, daemon, LaunchAgent, mAIstro.app, config, and skill health
+  maistro install | uninstall [--purge]
+      Install or remove LaunchAgent & skill symlinks (--purge moves app, config & state to Trash)
+  maistro logs [--limit N] [--follow|-f]
+      Print or tail ~/.local/state/maistro/daemon.log
+  maistro completions [zsh|bash|fish]
+      Print shell completion script (e.g. eval "$(maistro completions zsh)")
+  maistro status [--json] | stop | version
       Inspect daemon status, stop daemon, or print version`);
 }
 
 async function main() {
   const { cmd, positional, flags } = parseCliArgs(process.argv.slice(2));
 
-  if (cmd === "help" || (flags.help && cmd !== "ask" && cmd !== "show")) {
-    printHelp();
+  if (cmd === "help" || flags.help) {
+    const topic = cmd === "help" ? positional[0] : cmd;
+    if (!printCommandHelp(topic)) {
+      printHelp();
+    }
     return;
   }
 
@@ -753,21 +1041,77 @@ async function main() {
     return;
   }
 
+  if (cmd === "completions") {
+    printCompletions((positional[0] || "zsh").toLowerCase());
+    return;
+  }
+
+  if (cmd === "logs") {
+    if (!existsSync(DAEMON_LOG)) {
+      console.log(`No daemon log yet at ${DAEMON_LOG}`);
+      return;
+    }
+    const lineCount = flags.limit ?? 60;
+    if (flags.follow) {
+      const tail = spawn("/usr/bin/tail", ["-n", String(lineCount), "-f", DAEMON_LOG], {
+        stdio: "inherit",
+      });
+      await new Promise<void>((res) => tail.on("exit", () => res()));
+      return;
+    }
+    const allLines = readFileSync(DAEMON_LOG, "utf8").split(/\r?\n/);
+    const slice = allLines.slice(-Math.max(1, lineCount + (allLines.at(-1) === "" ? 1 : 0)));
+    console.log(slice.join("\n").trimEnd());
+    return;
+  }
+
   if (cmd === "setup") {
+    const { runSetup } = await import("../src/setup.ts");
     await runSetup({
       repoRoot: resolve(__dirname, ".."),
       port: PORT,
       omakaseFlag: flags.omakase,
+      dryRun: flags.dryRun,
+      noOpen: flags.noOpen,
+      noStarters: flags.noStarters,
+      promptRouting: flags.promptRouting,
+      noPromptRouting: flags.noPromptRouting,
       installDaemon: installLaunchd,
       ensureDaemon,
     });
     return;
   }
 
+  if (cmd === "upgrade") {
+    const repoRoot = resolve(__dirname, "..");
+    console.log(`Upgrading mAIstro v${VERSION} in ${repoRoot}...`);
+    const depsRes = spawnSync(process.execPath, ["install"], { cwd: repoRoot, stdio: "inherit" });
+    if (depsRes.status !== 0) throw new Error("bun install failed during upgrade.");
+    const uiRes = spawnSync(process.execPath, ["run", "build:ui"], { cwd: repoRoot, stdio: "inherit" });
+    if (uiRes.status !== 0) throw new Error("bun run build:ui failed during upgrade.");
+    if (process.platform === "darwin" && (findNativeAppPath() || Bun.which("swiftc"))) {
+      const appRes = spawnSync(process.execPath, ["run", "install:app"], { cwd: repoRoot, stdio: "inherit" });
+      if (appRes.status !== 0) {
+        console.error("[maistro] Warning: native mAIstro.app rebuild failed; retry with 'bun run install:app'.");
+      }
+    }
+    if (existsSync(LAUNCHD_PLIST)) {
+      await installLaunchd();
+    } else if (await getStatus()) {
+      await fetch(`${BASE_HTTP}/api/stop`, { method: "POST" }).catch(() => {});
+      await Bun.sleep(200);
+      await ensureDaemon();
+    }
+    console.log(`✓ mAIstro upgraded to v${VERSION}`);
+    return;
+  }
+
   if (cmd === "doctor") {
+    const { runDoctor } = await import("../src/setup.ts");
     const ok = await runDoctor({
       port: PORT,
       launchdPlist: LAUNCHD_PLIST,
+      strict: flags.strict,
       json: flags.json,
     });
     process.exit(ok ? 0 : 1);
@@ -779,13 +1123,26 @@ async function main() {
   }
 
   if (cmd === "uninstall") {
-    await uninstallLaunchd();
+    await uninstallLaunchd({ purge: flags.purge });
     return;
   }
 
   if (cmd === "status") {
     const st = await getStatus();
-    console.log(JSON.stringify(st ?? { ok: false, running: false, url: BASE_HTTP }));
+    if (!flags.json && process.stdout.isTTY) {
+      if (!st) {
+        console.log(`mAIstro daemon: stopped (${BASE_HTTP})`);
+      } else {
+        console.log(
+          `mAIstro daemon v${st.version ?? VERSION} · running on ${st.url ?? BASE_HTTP} (pid ${st.pid ?? "?"}, ${st.persisted ? "persistent" : "memory"})`,
+        );
+        console.log(
+          `Screens: ${st.screenCount ?? 0} total · ${st.pendingCount ?? 0} pending · ${st.workspaceCount ?? 0} workspaces · ${st.browserClients ?? 0} UI client(s)`,
+        );
+      }
+    } else {
+      console.log(JSON.stringify(st ?? { ok: false, running: false, url: BASE_HTTP }));
+    }
     process.exit(st ? 0 : 1);
   }
 
@@ -811,14 +1168,21 @@ async function main() {
   }
 
   if (cmd === "validate") {
-    const spec = await readSpecInput(flags.file ?? positional[0]);
+    const spec = await readSpecInput(flags.file ?? positional[0], "validate");
     const result = validateSpec(spec);
     console.log(JSON.stringify({ ok: result.ok, blockCount: result.blockCount, issues: result.issues }));
     process.exit(result.ok ? 0 : 1);
   }
 
   if (cmd === "ask" || cmd === "show") {
-    const spec = await readSpecInput(flags.file ?? positional[0]);
+    const spec = await readSpecInput(flags.file ?? positional[0], cmd);
+    if (spec.blocks !== undefined) {
+      const validation = validateSpec(spec);
+      if (!validation.ok) {
+        const formatted = validation.issues.map((iss) => `  - ${iss.path}: ${iss.message}`).join("\n");
+        throw new Error(`Invalid mAIstro spec (${validation.issues.length} issue${validation.issues.length === 1 ? "" : "s"}):\n${formatted}`);
+      }
+    }
     const ctx = detectContext(spec, flags);
     const specWs = typeof spec.workspace === "string" && spec.workspace.trim() ? spec.workspace : undefined;
     const workspace = slugifyWorkspace(flags.workspace ?? specWs ?? ctx.workspace);
@@ -831,23 +1195,11 @@ async function main() {
       }
       priority = cleaned as ItemPriority;
     }
-    const artifacts: ArtifactInput[] = flags.artifacts.map((raw) => {
-      const resolved =
-        /^https?:\/\//i.test(raw) || raw.startsWith("~") || isAbsolute(raw) ? raw : resolve(process.cwd(), raw);
-      return {
-        path: resolved,
-        ...(flags.blockId ? { blockId: flags.blockId } : {}),
-        addedBy: ctx.provenance.harness || "cli",
-      };
-    });
-    const prs: PrInput[] = flags.prs.map((raw) => ({
-      url: raw.trim(),
-      ...(flags.blockId ? { blockId: flags.blockId } : {}),
-      addedBy: ctx.provenance.harness || "cli",
-    }));
+    const addedBy = ctx.provenance.harness || "cli";
+    const artifacts = resolveArtifactInputs(flags.artifacts, { blockId: flags.blockId, addedBy });
+    const prs = resolvePrInputs(flags.prs, { blockId: flags.blockId, addedBy });
 
-    await ensureDaemon();
-    const res = await fetch(`${BASE_HTTP}/api/screens`, {
+    const res = await apiFetch("/api/screens", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -880,9 +1232,15 @@ async function main() {
     if (!flags.silent) {
       process.stderr.write("\x07");
     }
-    console.error(
-      `[maistro] ${cmd} -> ${created.url} (screen=${created.id}, workspace=${resolvedWs}, ${created.reusedTab ? "updated live tab" : "opened browser"})`,
-    );
+    const uiOutcome =
+      flags.silent && !flags.open
+        ? "queued silently"
+        : created.reusedTab && !flags.open
+          ? "updated live UI"
+          : findNativeAppPath()
+            ? "opened mAIstro.app"
+            : "opened browser";
+    console.error(`[maistro] ${cmd} -> ${created.url} (screen=${created.id}, workspace=${resolvedWs}, ${uiOutcome})`);
 
     if (cmd === "show") {
       console.log(
@@ -903,8 +1261,7 @@ async function main() {
   }
 
   if (cmd === "workspaces") {
-    await ensureDaemon();
-    const res = await fetch(`${BASE_HTTP}/api/workspaces`);
+    const res = await apiFetch("/api/workspaces");
     if (!res.ok) throw await apiError(res, "List workspaces");
     const data = (await res.json()) as WorkspaceSummary[] | { workspaces: WorkspaceSummary[] };
     const list = Array.isArray(data) ? data : data.workspaces ?? [];
@@ -931,7 +1288,6 @@ async function main() {
         `Invalid --status "${flags.status}". Expected one of: ${Array.from(VALID_STATUSES).join(", ")}.`,
       );
     }
-    await ensureDaemon();
     const params = new URLSearchParams();
     if (flags.workspace) params.set("workspace", slugifyWorkspace(flags.workspace));
     if (flags.tag) params.set("tag", flags.tag);
@@ -940,7 +1296,7 @@ async function main() {
     if (flags.archived) params.set("archived", "true");
     if (flags.limit) params.set("limit", String(flags.limit));
     const qs = params.toString();
-    const res = await fetch(`${BASE_HTTP}/api/screens${qs ? `?${qs}` : ""}`);
+    const res = await apiFetch(`/api/screens${qs ? `?${qs}` : ""}`);
     if (!res.ok) throw await apiError(res, "List screens");
     const data = (await res.json()) as ScreenRecord[] | { screens: ScreenRecord[] };
     const list = Array.isArray(data) ? data : data.screens ?? [];
@@ -1000,25 +1356,13 @@ async function main() {
       }
     }
     if (flags.artifacts.length > 0) {
-      patch.addArtifacts = flags.artifacts.map((raw) => {
-        const resolved =
-          /^https?:\/\//i.test(raw) || raw.startsWith("~") || isAbsolute(raw) ? raw : resolve(process.cwd(), raw);
-        return {
-          path: resolved,
-          ...(flags.blockId ? { blockId: flags.blockId } : {}),
-          addedBy: "cli",
-        };
-      });
+      patch.addArtifacts = resolveArtifactInputs(flags.artifacts, { blockId: flags.blockId, addedBy: "agent" });
     }
     if (flags.removeArtifacts.length > 0) {
       patch.removeArtifactIds = flags.removeArtifacts;
     }
     if (flags.prs.length > 0) {
-      patch.addPrs = flags.prs.map((raw) => ({
-        url: raw.trim(),
-        ...(flags.blockId ? { blockId: flags.blockId } : {}),
-        addedBy: "cli",
-      }));
+      patch.addPrs = resolvePrInputs(flags.prs, { blockId: flags.blockId, addedBy: "agent" });
     }
     if (flags.removePrs.length > 0) {
       patch.removePrIds = flags.removePrs;
@@ -1034,27 +1378,7 @@ async function main() {
       throw new Error("No update fields provided. Specify at least one flag (e.g. --title, --workspace, --status, --add-tag, --note).");
     }
 
-    await ensureDaemon();
-    if (flags.artifacts.length > 0) {
-      patch.addArtifacts = flags.artifacts.map((raw) => {
-        const resolved =
-          /^https?:\/\//i.test(raw) || raw.startsWith("~") || isAbsolute(raw) ? raw : resolve(process.cwd(), raw);
-        return {
-          path: resolved,
-          ...(flags.blockId ? { blockId: flags.blockId } : {}),
-          addedBy: "agent",
-        };
-      });
-    }
-    if (flags.prs.length > 0) {
-      patch.addPrs = flags.prs.map((raw) => ({
-        url: raw.trim(),
-        ...(flags.blockId ? { blockId: flags.blockId } : {}),
-        addedBy: "agent",
-      }));
-    }
-
-    const res = await fetch(`${BASE_HTTP}/api/screens/${encodeURIComponent(screenId)}`, {
+    const res = await apiFetch(`/api/screens/${encodeURIComponent(screenId)}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(patch),
@@ -1070,8 +1394,7 @@ async function main() {
       throw new Error("Usage: maistro move <screenId...> --workspace <slug>");
     }
     const workspace = slugifyWorkspace(flags.workspace);
-    await ensureDaemon();
-    const res = await fetch(`${BASE_HTTP}/api/screens/bulk`, {
+    const res = await apiFetch("/api/screens/bulk", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ ids: positional, patch: { workspace } }),
@@ -1086,8 +1409,7 @@ async function main() {
     if (positional.length === 0) {
       throw new Error("Usage: maistro dismiss <screenId...>");
     }
-    await ensureDaemon();
-    const res = await fetch(`${BASE_HTTP}/api/screens/bulk`, {
+    const res = await apiFetch("/api/screens/bulk", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ ids: positional, patch: { status: "dismissed" } }),
@@ -1103,17 +1425,12 @@ async function main() {
       throw new Error(`Usage: maistro ${cmd} <screenId...> [--note "<summary>"]`);
     }
     const targetStatus: ScreenStatus = cmd === "file" ? "filed" : "waiting";
-    await ensureDaemon();
     const patch: ScreenUpdatePatch = { status: targetStatus };
     if (flags.note !== undefined) patch.notes = flags.note;
     if (flags.artifacts.length > 0) {
-      patch.addArtifacts = flags.artifacts.map((raw) => ({
-        path: /^https?:\/\//i.test(raw) || raw.startsWith("~") || isAbsolute(raw) ? raw : resolve(process.cwd(), raw),
-        ...(flags.blockId ? { blockId: flags.blockId } : {}),
-        addedBy: "cli",
-      }));
+      patch.addArtifacts = resolveArtifactInputs(flags.artifacts, { blockId: flags.blockId, addedBy: "cli" });
     }
-    const res = await fetch(`${BASE_HTTP}/api/screens/bulk`, {
+    const res = await apiFetch("/api/screens/bulk", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ ids: positional, patch }),
@@ -1132,24 +1449,11 @@ async function main() {
         'Usage: maistro artifact add <screenId> <path> [--title "<label>"] [--block <itemId>]\n       maistro artifact remove <screenId> <artifactIdOrPath>',
       );
     }
-    await ensureDaemon();
     const patch: ScreenUpdatePatch =
       sub === "add"
-        ? {
-            addArtifacts: [
-              {
-                path:
-                  /^https?:\/\//i.test(target) || target.startsWith("~") || isAbsolute(target)
-                    ? target
-                    : resolve(process.cwd(), target),
-                ...(flags.title ? { title: flags.title } : {}),
-                ...(flags.blockId ? { blockId: flags.blockId } : {}),
-                addedBy: "cli",
-              },
-            ],
-          }
+        ? { addArtifacts: resolveArtifactInputs([target], { title: flags.title, blockId: flags.blockId, addedBy: "cli" }) }
         : { removeArtifactIds: [target] };
-    const res = await fetch(`${BASE_HTTP}/api/screens/${encodeURIComponent(screenId)}`, {
+    const res = await apiFetch(`/api/screens/${encodeURIComponent(screenId)}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(patch),
@@ -1168,26 +1472,15 @@ async function main() {
         'Usage: maistro pr add <screenId> <prUrl> [--title "<label>"] [--block <itemId>] [--status open|draft|merged|closed]\n       maistro pr remove <screenId> <prIdOrUrl>',
       );
     }
-    await ensureDaemon();
     const prStatus =
       flags.status === "open" || flags.status === "draft" || flags.status === "merged" || flags.status === "closed"
         ? (flags.status as PrStatus)
         : undefined;
     const patch: ScreenUpdatePatch =
       sub === "add"
-        ? {
-            addPrs: [
-              {
-                url: target.trim(),
-                ...(flags.title ? { title: flags.title } : {}),
-                ...(flags.blockId ? { blockId: flags.blockId } : {}),
-                ...(prStatus ? { status: prStatus } : {}),
-                addedBy: "cli",
-              },
-            ],
-          }
+        ? { addPrs: resolvePrInputs([target], { title: flags.title, blockId: flags.blockId, status: prStatus, addedBy: "cli" }) }
         : { removePrIds: [target] };
-    const res = await fetch(`${BASE_HTTP}/api/screens/${encodeURIComponent(screenId)}`, {
+    const res = await apiFetch(`/api/screens/${encodeURIComponent(screenId)}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(patch),
@@ -1198,14 +1491,13 @@ async function main() {
   }
 
   if (cmd === "prune-stale") {
-    await ensureDaemon();
     const payload: { workspace?: string; minAgeMs: number } = {
-      minAgeMs: flags.minAgeMs ?? 0,
+      minAgeMs: flags.minAgeMs ?? 3000,
     };
     if (flags.workspace) {
       payload.workspace = slugifyWorkspace(flags.workspace);
     }
-    const res = await fetch(`${BASE_HTTP}/api/screens/prune-stale`, {
+    const res = await apiFetch("/api/screens/prune-stale", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
@@ -1248,8 +1540,7 @@ async function main() {
       throw new Error('Usage: maistro reply <screenId> <itemId> [--message-id <id>] "<text>"');
     }
     const text = rawText === "-" ? await new Response(Bun.stdin.stream()).text() : rawText;
-    await ensureDaemon();
-    const res = await fetch(`${BASE_HTTP}/api/screens/${encodeURIComponent(screenId)}/reply`, {
+    const res = await apiFetch(`/api/screens/${encodeURIComponent(screenId)}/reply`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -1265,13 +1556,64 @@ async function main() {
     return;
   }
 
+  if (cmd === "start") {
+    const screenId = positional[0];
+    const itemIds = positional.slice(1);
+    if (!screenId) {
+      throw new Error('Usage: maistro start <screenId> [itemId...] [--note "<summary>"]');
+    }
+    const now = Date.now();
+    const itemStates: Record<string, { state: "running"; updatedAt: number; summary?: string }> = {};
+
+    if (itemIds.length > 0) {
+      for (const itemId of itemIds) {
+        itemStates[itemId] = {
+          state: "running",
+          updatedAt: now,
+          ...(flags.note ? { summary: flags.note } : {}),
+        };
+      }
+    } else {
+      const getRes = await apiFetch(`/api/screens/${encodeURIComponent(screenId)}`);
+      if (!getRes.ok) throw await apiError(getRes, `Lookup screen ${screenId}`);
+      const payload = (await getRes.json()) as ScreenRecord | { screen: ScreenRecord };
+      const existing = "screen" in payload && payload.screen ? payload.screen : (payload as ScreenRecord);
+      const blocks = Array.isArray(existing.spec?.blocks) ? (existing.spec.blocks as PaletteBlock[]) : [];
+      const { tracked } = classifyBlocks(blocks, existing.actionableOverrides);
+      for (const b of tracked) {
+        const prevState = existing.itemStates?.[b.id]?.state;
+        if (prevState === "done" || prevState === "deferred") continue;
+        itemStates[b.id] = {
+          state: "running",
+          updatedAt: now,
+          ...(flags.note ? { summary: flags.note } : {}),
+        };
+      }
+    }
+
+    const patch: ScreenUpdatePatch = {};
+    if (Object.keys(itemStates).length > 0) {
+      patch.itemStates = itemStates;
+    }
+    if (flags.artifacts.length > 0) {
+      patch.addArtifacts = resolveArtifactInputs(flags.artifacts, { blockId: flags.blockId, addedBy: "agent" });
+    }
+    const res = await apiFetch(`/api/screens/${encodeURIComponent(screenId)}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(patch),
+    });
+    if (!res.ok) throw await apiError(res, `Mark start on ${screenId}`);
+    console.log(JSON.stringify(await res.json()));
+    return;
+  }
+
   if (cmd === "review" || cmd === "done") {
     const screenId = positional[0];
     const itemIds = positional.slice(1);
     if (!screenId) {
       throw new Error(`Usage: maistro ${cmd} <screenId> [itemId...] [--note "<summary>"]`);
     }
-    await ensureDaemon();
     const now = Date.now();
     const patch: ScreenUpdatePatch = {};
 
@@ -1286,7 +1628,7 @@ async function main() {
       }
       patch.itemStates = itemStates;
     } else {
-      const getRes = await fetch(`${BASE_HTTP}/api/screens/${encodeURIComponent(screenId)}`);
+      const getRes = await apiFetch(`/api/screens/${encodeURIComponent(screenId)}`);
       if (!getRes.ok) throw await apiError(getRes, `Lookup screen ${screenId}`);
       const payload = (await getRes.json()) as ScreenRecord | { screen: ScreenRecord };
       const existing = "screen" in payload && payload.screen ? payload.screen : (payload as ScreenRecord);
@@ -1316,25 +1658,13 @@ async function main() {
     }
 
     if (flags.artifacts.length > 0) {
-      patch.addArtifacts = flags.artifacts.map((raw) => {
-        const resolved =
-          /^https?:\/\//i.test(raw) || raw.startsWith("~") || isAbsolute(raw) ? raw : resolve(process.cwd(), raw);
-        return {
-          path: resolved,
-          ...(flags.blockId ? { blockId: flags.blockId } : {}),
-          addedBy: "agent",
-        };
-      });
+      patch.addArtifacts = resolveArtifactInputs(flags.artifacts, { blockId: flags.blockId, addedBy: "agent" });
     }
     if (flags.prs.length > 0) {
-      patch.addPrs = flags.prs.map((raw) => ({
-        url: raw.trim(),
-        ...(flags.blockId ? { blockId: flags.blockId } : {}),
-        addedBy: "agent",
-      }));
+      patch.addPrs = resolvePrInputs(flags.prs, { blockId: flags.blockId, addedBy: "agent" });
     }
 
-    const res = await fetch(`${BASE_HTTP}/api/screens/${encodeURIComponent(screenId)}`, {
+    const res = await apiFetch(`/api/screens/${encodeURIComponent(screenId)}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(patch),
@@ -1354,7 +1684,6 @@ async function main() {
         "Usage: maistro item-state <screenId> <itemId> <running|queued|review|done|failed|deferred|clear> [--note \"<summary>\"]",
       );
     }
-    await ensureDaemon();
     const itemStates =
       state === "clear"
         ? { [itemId]: null }
@@ -1365,7 +1694,7 @@ async function main() {
               ...(flags.note ? { summary: flags.note } : {}),
             },
           };
-    const res = await fetch(`${BASE_HTTP}/api/screens/${encodeURIComponent(screenId)}`, {
+    const res = await apiFetch(`/api/screens/${encodeURIComponent(screenId)}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ itemStates }),
@@ -1378,12 +1707,11 @@ async function main() {
   if (cmd === "get") {
     const screenId = positional[0];
     if (!screenId) throw new Error("Usage: maistro get <screenId> [--mark-delivered] [--json]");
-    await ensureDaemon();
-    const res = await fetch(`${BASE_HTTP}/api/screens/${encodeURIComponent(screenId)}`);
+    const res = await apiFetch(`/api/screens/${encodeURIComponent(screenId)}`);
     if (!res.ok) throw await apiError(res, `Get screen ${screenId}`);
     const data = (await res.json()) as Record<string, unknown>;
     if (flags.markDelivered) {
-      const delRes = await fetch(`${BASE_HTTP}/api/screens/${encodeURIComponent(screenId)}/delivered`, {
+      const delRes = await apiFetch(`/api/screens/${encodeURIComponent(screenId)}/delivered`, {
         method: "POST",
       });
       if (!delRes.ok) throw await apiError(delRes, `Mark delivered ${screenId}`);
@@ -1396,24 +1724,47 @@ async function main() {
         }
       }
     }
-    console.log(JSON.stringify(data));
+    if (!flags.json && process.stdout.isTTY) {
+      const s = (data.screen && typeof data.screen === "object" ? data.screen : data) as ScreenRecord;
+      console.log(`${s.id} · [${s.status}] ${s.title} (workspace: ${s.workspace})`);
+      if (s.response) {
+        console.log(`Response: ${JSON.stringify(s.response, null, 2)}`);
+      }
+    } else {
+      console.log(JSON.stringify(data));
+    }
     return;
   }
 
   if (cmd === "wait") {
     const screenId = positional[0];
     if (!screenId) throw new Error("Usage: maistro wait <screenId>");
-    await ensureDaemon();
-    const checkRes = await fetch(`${BASE_HTTP}/api/screens/${encodeURIComponent(screenId)}`);
+    const checkRes = await apiFetch(`/api/screens/${encodeURIComponent(screenId)}`);
     if (!checkRes.ok) throw await apiError(checkRes, `Lookup screen ${screenId}`);
     const payload = (await checkRes.json()) as ScreenRecord | { screen: ScreenRecord };
     const screen = "screen" in payload && payload.screen ? payload.screen : (payload as ScreenRecord);
 
     if (screen.status === "answered" && screen.response) {
-      await fetch(`${BASE_HTTP}/api/screens/${encodeURIComponent(screenId)}/delivered`, {
+      await apiFetch(`/api/screens/${encodeURIComponent(screenId)}/delivered`, {
         method: "POST",
       }).catch(() => {});
       console.log(JSON.stringify({ screenId: screen.id, workspace: screen.workspace, ...screen.response }));
+      return;
+    }
+    if (
+      screen.archivedAt ||
+      screen.status === "dismissed" ||
+      screen.status === "superseded" ||
+      screen.status === "done"
+    ) {
+      console.log(
+        JSON.stringify({
+          screenId: screen.id,
+          workspace: screen.workspace,
+          action: "closed",
+          status: screen.archivedAt ? "archived" : screen.status,
+        }),
+      );
       return;
     }
 
@@ -1425,11 +1776,10 @@ async function main() {
   if (cmd === "search") {
     const query = positional.join(" ").trim();
     if (!query) throw new Error("Usage: maistro search <query> [--workspace <slug>] [--limit N] [--json]");
-    await ensureDaemon();
     const params = new URLSearchParams({ q: query });
     if (flags.workspace) params.set("workspace", slugifyWorkspace(flags.workspace));
     if (flags.limit) params.set("limit", String(flags.limit));
-    const res = await fetch(`${BASE_HTTP}/api/decisions?${params.toString()}`);
+    const res = await apiFetch(`/api/decisions?${params.toString()}`);
     if (!res.ok) throw await apiError(res, "Search decisions");
     const data = (await res.json()) as DecisionEntry[] | { decisions: DecisionEntry[] };
     const list = Array.isArray(data) ? data : data.decisions ?? [];
@@ -1453,8 +1803,7 @@ async function main() {
   if (cmd === "archive" || cmd === "unarchive") {
     const screenId = positional[0];
     if (!screenId) throw new Error(`Usage: maistro ${cmd} <screenId>`);
-    await ensureDaemon();
-    const res = await fetch(`${BASE_HTTP}/api/screens/${encodeURIComponent(screenId)}/${cmd}`, {
+    const res = await apiFetch(`/api/screens/${encodeURIComponent(screenId)}/${cmd}`, {
       method: "POST",
     });
     if (!res.ok) throw await apiError(res, `${cmd} screen ${screenId}`);
@@ -1464,11 +1813,10 @@ async function main() {
   }
 
   if (cmd === "export") {
-    await ensureDaemon();
     const params = new URLSearchParams();
     if (flags.workspace) params.set("workspace", slugifyWorkspace(flags.workspace));
     const qs = params.toString();
-    const res = await fetch(`${BASE_HTTP}/api/export${qs ? `?${qs}` : ""}`);
+    const res = await apiFetch(`/api/export${qs ? `?${qs}` : ""}`);
     if (!res.ok) throw await apiError(res, "Export decisions");
     process.stdout.write(await res.text());
     return;

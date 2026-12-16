@@ -68,10 +68,15 @@ export function validateSpec(spec: unknown): ValidationResult {
       return;
     }
     const kind = (b as { kind?: unknown }).kind;
+    const wrongType = (b as { type?: unknown }).type;
     if (typeof kind !== "string" || !VALID_KINDS.has(kind)) {
+      const hint =
+        kind === undefined && typeof wrongType === "string"
+          ? ` (found "type": "${wrongType}" — rename "type" to "kind")`
+          : "";
       issues.push({
         path: `${base}.kind`,
-        message: `Invalid block kind "${String(kind)}". Expected one of: ${Array.from(VALID_KINDS).join(", ")}.`,
+        message: `Invalid block kind "${String(kind)}"${hint}. Expected one of: ${Array.from(VALID_KINDS).join(", ")}.`,
       });
     }
     const id = (b as { id?: unknown }).id;
@@ -90,13 +95,54 @@ export function validateSpec(spec: unknown): ValidationResult {
 
     if (kind === "choice") {
       const opts = (b as { options?: unknown }).options;
+      const wrongChoices = (b as { choices?: unknown }).choices;
       if (!Array.isArray(opts) || opts.length === 0) {
-        issues.push({ path: `${base}.options`, message: "choice block requires a non-empty options array." });
+        const hint = Array.isArray(wrongChoices) ? ' (found "choices" — rename to "options")' : "";
+        issues.push({ path: `${base}.options`, message: `choice block requires a non-empty options array${hint}.` });
+      } else {
+        opts.forEach((opt, optIdx) => {
+          if (
+            !opt ||
+            typeof opt !== "object" ||
+            typeof (opt as { value?: unknown }).value !== "string" ||
+            typeof (opt as { label?: unknown }).label !== "string"
+          ) {
+            issues.push({
+              path: `${base}.options[${optIdx}]`,
+              message: 'Each choice option requires string "value" and "label" fields.',
+            });
+          }
+        });
       }
     } else if (kind === "checklist") {
       const items = (b as { items?: unknown }).items;
       if (!Array.isArray(items) || items.length === 0) {
         issues.push({ path: `${base}.items`, message: "checklist block requires a non-empty items array." });
+      } else {
+        items.forEach((it, itIdx) => {
+          if (
+            !it ||
+            typeof it !== "object" ||
+            typeof (it as { id?: unknown }).id !== "string" ||
+            typeof (it as { label?: unknown }).label !== "string"
+          ) {
+            issues.push({
+              path: `${base}.items[${itIdx}]`,
+              message: 'Each checklist item requires string "id" and "label" fields.',
+            });
+          }
+        });
+      }
+    } else if (kind === "flow") {
+      const nodes = (b as { nodes?: unknown }).nodes;
+      const mermaid = (b as { mermaid?: unknown }).mermaid;
+      const hasNodes = Array.isArray(nodes) && nodes.length > 0;
+      const hasMermaid = typeof mermaid === "string" && mermaid.trim().length > 0;
+      if (!hasNodes && !hasMermaid) {
+        issues.push({
+          path: `${base}`,
+          message: 'flow block requires a non-empty "nodes" array and/or a "mermaid" diagram string.',
+        });
       }
     } else if (kind === "diff") {
       const diff = (b as { diff?: unknown }).diff;

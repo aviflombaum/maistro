@@ -24,6 +24,7 @@ import {
 import { useEffect, useMemo, useState } from "react";
 import type {
   ItemPriority,
+  LiveAgentSession,
   ScreenRecord,
   ScreenUpdatePatch,
   WorkspaceSummary,
@@ -90,6 +91,9 @@ interface ScreenListProps {
   isStaleView: boolean;
   isFinishedView?: boolean;
   screens: ScreenRecord[];
+  workingAgentsByScreen?: Map<string, LiveAgentSession>;
+  onLoadOlder?: () => void;
+  pageStatus: "idle" | "loading" | "error";
   workspaces: WorkspaceSummary[];
   selectedScreenId?: string;
   activeTag: string | null;
@@ -108,6 +112,9 @@ export function ScreenList({
   isStaleView,
   isFinishedView = false,
   screens,
+  workingAgentsByScreen,
+  onLoadOlder,
+  pageStatus,
   workspaces,
   selectedScreenId,
   activeTag,
@@ -257,7 +264,10 @@ export function ScreenList({
   );
 
   const stalePendingCount = useMemo(
-    () => screens.filter((s) => s.status === "pending" && !s.hasWaiter && !s.archivedAt).length,
+    () =>
+      screens.filter(
+        (s) => s.status === "pending" && !s.hasWaiter && !s.archivedAt && Date.now() - s.createdAt >= 3000,
+      ).length,
     [screens],
   );
 
@@ -265,7 +275,7 @@ export function ScreenList({
     if (pruning || stalePendingCount === 0) return;
     setPruning(true);
     try {
-      await pruneStale(activeWorkspace, 0);
+      await pruneStale(activeWorkspace, 3000);
     } finally {
       setPruning(false);
     }
@@ -892,7 +902,9 @@ export function ScreenList({
             const tags = screen.tags ?? [];
             const model = getScreenModel(screen);
             const isPendingLive = screen.status === "pending" && screen.hasWaiter === true;
-            const isPendingDisconnected = screen.status === "pending" && !screen.hasWaiter;
+            const isPendingDisconnected =
+              screen.status === "pending" && !screen.hasWaiter && Date.now() - screen.createdAt >= 3000;
+            const liveWorking = workingAgentsByScreen?.get(screen.id);
 
             return (
               <div
@@ -964,6 +976,15 @@ export function ScreenList({
 
                   {/* Metadata row: priority, workspace, branch, model, tags */}
                   <div className="flex flex-wrap items-center gap-1">
+                    {liveWorking && (
+                      <span
+                        title={`${liveWorking.displayName || liveWorking.agent} actively working in cmux`}
+                        className="inline-flex items-center gap-1 rounded bg-sky-500/12 px-1.5 py-0.5 font-sans text-[10px] font-medium text-sky-700 dark:text-sky-300"
+                      >
+                        <span className="size-1.5 rounded-full bg-sky-500 animate-pulse" />
+                        Working
+                      </span>
+                    )}
                     {(() => {
                       const eff = getEffectiveScreenPriority(screen);
                       if (!eff) return null;
@@ -1047,6 +1068,16 @@ export function ScreenList({
               </div>
             );
           })
+        )}
+        {onLoadOlder && (
+          <Button
+            variant="ghost"
+            className="w-full rounded-none text-xs text-muted-foreground"
+            disabled={pageStatus === "loading"}
+            onClick={onLoadOlder}
+          >
+            {pageStatus === "loading" ? "Loading…" : pageStatus === "error" ? "Retry loading older screens" : "Load older screens"}
+          </Button>
         )}
       </div>
     </section>
