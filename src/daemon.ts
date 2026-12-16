@@ -98,6 +98,7 @@ function dispatchToCmux(
     workspaceId?: string;
     surfaceId?: string;
     prompt: string;
+    force?: boolean;
   },
 ): ReturnType<typeof Bun.spawnSync> {
   const cmuxEnv = { ...process.env, CMUX_QUIET: "1" };
@@ -110,6 +111,7 @@ function dispatchToCmux(
   const pasteArgs = [cmuxBin, "paste"];
   if (opts.workspaceId) pasteArgs.push("--workspace", opts.workspaceId);
   if (opts.surfaceId) pasteArgs.push("--surface", opts.surfaceId);
+  if (opts.force) pasteArgs.push("--force");
   pasteArgs.push("--submit", "-");
   return Bun.spawnSync(pasteArgs, {
     timeout: 5000,
@@ -118,6 +120,21 @@ function dispatchToCmux(
     stderr: "pipe",
     env: cmuxEnv,
   });
+}
+
+function describeCmuxFailure(rawErr: string): { summary: string; warning: string } {
+  if (/holds text|typing|draft|dialog|permission|question/i.test(rawErr)) {
+    const summary = "Target cmux prompt has unsent text or an open dialog";
+    return {
+      summary,
+      warning: `${summary} — queued safely without overwriting your terminal draft.`,
+    };
+  }
+  const summary = `cmux dispatch unavailable (${rawErr})`;
+  return {
+    summary,
+    warning: `${summary} — queued & copied prompt instead.`,
+  };
 }
 
 function standaloneAgent() {
@@ -375,6 +392,66 @@ interface WsData {
 
 const browserSockets = new Set<ServerWebSocket<WsData>>();
 const cliWaiters = new Map<string, Set<ServerWebSocket<WsData>>>();
+const WAITER_ACK_TIMEOUT_MS = Math.max(100, Number(process.env.MAISTRO_WAITER_ACK_MS) || 5_000);
+
+interface PendingWaiterAck {
+  timer: ReturnType<typeof setTimeout>;
+  itemIds: string[];
+  response: ScreenResponse;
+}
+const pendingWaiterAcks = new Map<string, PendingWaiterAck>();
+
+function findMatchingLiveAgent(
+  screen: Pick<ScreenRecord, "provenance">,
+  agents: LiveAgentSession[],
+): LiveAgentSession | undefined {
+  const sessId = screen.provenance?.sessionId?.trim();
+  const surfId = screen.provenance?.cmuxSurfaceId?.trim();
+  return agents.find(
+    (a) => (sessId && a.sessionId === sessId) || (surfId && a.surfaceId === surfId),
+  );
+}
+
+function cancelPendingWaiterAck(screenId: string, promoteToRunning = false): boolean {
+  const pending = pendingWaiterAcks.get(screenId);
+  if (!pending) return false;
+  clearTimeout(pending.timer);
+  pendingWaiterAcks.delete(screenId);
+  if (!promoteToRunning || pending.itemIds.length === 0) return false;
+
+  const latest = store.getScreen(screenId);
+  if (!latest || isTerminalForWaiter(latest)) return false;
+  const now = Date.now();
+  const nextStates: Record<string, { state: "running"; dispatched: "waiter"; updatedAt: number }> = {};
+  for (const id of pending.itemIds) {
+    const cur = latest.itemStates?.[id];
+    if (cur?.state === "queued" && cur.dispatched === "waiter") {
+      nextStates[id] = { state: "running", dispatched: "waiter", updatedAt: now };
+    }
+  }
+  if (Object.keys(nextStates).length === 0) return false;
+  store.updateScreen(screenId, { itemStates: nextStates });
+  return true;
+}
+
+function reconcileWaiterAcksWithLiveAgents(agents: LiveAgentSession[]): boolean {
+  if (pendingWaiterAcks.size === 0) return false;
+  let promotedAny = false;
+  for (const screenId of Array.from(pendingWaiterAcks.keys())) {
+    const screen = store.getScreen(screenId);
+    if (!screen || isTerminalForWaiter(screen)) {
+      cancelPendingWaiterAck(screenId, false);
+      continue;
+    }
+    const match = findMatchingLiveAgent(screen, agents);
+    if (match?.lifecycle === "running") {
+      if (cancelPendingWaiterAck(screenId, true)) {
+        promotedAny = true;
+      }
+    }
+  }
+  return promotedAny;
+}
 
 function attachWaiterStatus(screen: ScreenRecord): ScreenRecord {
   // A reconnect or unrelated state snapshot may precede the next SQLite checkpoint.
@@ -422,6 +499,7 @@ function closeWaitersForScreen(screenId: string, reasonStatus: string): void {
 
 function closeWaitersIfTerminal(screen: ScreenRecord | null | undefined): void {
   if (!screen || !isTerminalForWaiter(screen)) return;
+  cancelPendingWaiterAck(screen.id, false);
   closeWaitersForScreen(screen.id, screen.archivedAt ? "archived" : screen.status);
 }
 
@@ -819,8 +897,9 @@ function liveAgentsSignature(agents: LiveAgentSession[]): string {
 
 async function refreshLiveAgentsAndBroadcast() {
   await pollCmuxLiveAgents();
+  const promoted = reconcileWaiterAcksWithLiveAgents(cachedLiveAgents);
   const sig = liveAgentsSignature(cachedLiveAgents);
-  if (sig !== lastLiveAgentsSig) {
+  if (sig !== lastLiveAgentsSig || promoted) {
     lastLiveAgentsSig = sig;
     broadcastState();
   }
@@ -1613,7 +1692,10 @@ try {
           return Response.json({ ok: false, error: "Expected { ids: string[], patch: object }" }, { status: 400 });
         }
         const records = store.bulkUpdateScreens(body.ids, body.patch);
-        for (const r of records) closeWaitersIfTerminal(r);
+        for (const r of records) {
+          cancelPendingWaiterAck(r.id, false);
+          closeWaitersIfTerminal(r);
+        }
         broadcastState();
         return Response.json({ ok: true, updated: records.length, screens: records.map(attachWaiterStatus) });
       }
@@ -2360,6 +2442,7 @@ try {
           attachments?: Record<string, AttachmentRef[]>;
           note?: string;
           dispatchCmux?: boolean;
+          forceCmux?: boolean;
         } = {};
         try {
           const text = await req.text();
@@ -2422,52 +2505,163 @@ try {
         const markItemsState = (
           state: "running" | "queued",
           dispatched: "waiter" | "cmux" | "queued",
+          summary?: string,
+          targetIds: string[] = selectedItems,
         ) => {
-          if (selectedItems.length === 0) return;
+          if (targetIds.length === 0) return;
           const now = Date.now();
-          const itemStates: Record<string, { state: "running" | "queued"; dispatched: "waiter" | "cmux" | "queued"; updatedAt: number }> = {};
-          for (const itemId of selectedItems) {
-            itemStates[itemId] = { state, dispatched, updatedAt: now };
+          const itemStates: Record<
+            string,
+            { state: "running" | "queued"; dispatched: "waiter" | "cmux" | "queued"; updatedAt: number; summary?: string }
+          > = {};
+          for (const itemId of targetIds) {
+            itemStates[itemId] = {
+              state,
+              dispatched,
+              updatedAt: now,
+              ...(summary ? { summary } : {}),
+            };
           }
           store.updateScreen(screenId, { itemStates });
         };
 
-        const waiters = cliWaiters.get(screenId);
-        if (waiters && waiters.size > 0) {
-          const updated =
-            screen.mode === "ask" && screen.status === "pending"
-              ? store.answerScreen(screenId, response)
-              : store.recordExecution(screenId, response);
-          if (updated) {
-            markItemsState("running", "waiter");
-            cliWaiters.delete(screenId);
-            store.markDelivered(updated.id);
-            const out = JSON.stringify({
-              type: "answered",
-              screenId: updated.id,
-              response,
-            });
-            for (const cliWs of waiters) {
-              try {
-                cliWs.send(out);
-                cliWs.close();
-              } catch {}
-            }
-            const finalScreen = store.getScreen(screenId) ?? updated;
-            broadcastState();
-            return Response.json({
-              ok: true,
-              dispatched: "waiter",
-              screen: attachWaiterStatus(finalScreen),
-            });
-          }
-        }
-
-        const prompt = formatExecutePrompt(screen, response);
         const cmuxSurfaceId = screen.provenance?.cmuxSurfaceId?.trim();
         const cmuxWorkspaceId = screen.provenance?.cmuxWorkspaceId?.trim();
         const cmuxTarget = cmuxSurfaceId || cmuxWorkspaceId;
         const harness = screen.provenance?.harness || "";
+        const cmuxBin = getCmuxBin();
+        const canFallbackToCmux = body.dispatchCmux !== false && Boolean(cmuxTarget && cmuxBin);
+
+        const attemptCmuxDispatch = async (
+          targetScreen: ScreenRecord,
+          targetItemIds: string[],
+          forcePaste: boolean,
+        ): Promise<{ dispatched: "cmux" | "queued"; target?: string; prompt: string; warning?: string }> => {
+          const execPrompt = formatExecutePrompt(targetScreen, response);
+          if (!canFallbackToCmux || !cmuxTarget || !cmuxBin) {
+            markItemsState("queued", "queued", undefined, targetItemIds);
+            return { dispatched: "queued", prompt: execPrompt };
+          }
+
+          let effectiveHarness = targetScreen.provenance?.harness || "";
+          if (!supportsCmuxHookWake(effectiveHarness) && cmuxSurfaceId) {
+            const liveAgents = await pollCmuxLiveAgents();
+            const liveOnSurface = liveAgents.find((a) => a.surfaceId === cmuxSurfaceId);
+            if (liveOnSurface) {
+              effectiveHarness = liveOnSurface.agent || effectiveHarness;
+            } else if (cachedCmuxTerminalSurfaceIds.has(cmuxSurfaceId)) {
+              const shellSummary = "Agent is no longer running in that cmux pane";
+              markItemsState("queued", "queued", shellSummary, targetItemIds);
+              return {
+                dispatched: "queued",
+                target: cmuxTarget,
+                prompt: execPrompt,
+                warning: `${shellSummary} — queued & copied prompt instead of pasting into shell.`,
+              };
+            }
+          }
+
+          const res = dispatchToCmux(cmuxBin, {
+            harness: effectiveHarness,
+            target: cmuxTarget,
+            workspaceId: cmuxWorkspaceId,
+            surfaceId: cmuxSurfaceId,
+            prompt: execPrompt,
+            force: forcePaste,
+          });
+
+          if (res.exitCode === 0) {
+            markItemsState("running", "cmux", undefined, targetItemIds);
+            return { dispatched: "cmux", target: cmuxTarget, prompt: execPrompt };
+          }
+          const rawErr = res.stderr?.toString().trim() || `cmux dispatch exited with ${res.exitCode}`;
+          const { summary, warning } = describeCmuxFailure(rawErr);
+          markItemsState("queued", "queued", summary, targetItemIds);
+          return { dispatched: "queued", target: cmuxTarget, prompt: execPrompt, warning };
+        };
+
+        cancelPendingWaiterAck(screenId, false);
+
+        const waiters = cliWaiters.get(screenId);
+        if (waiters && waiters.size > 0) {
+          // Codex CLI has no cross-turn reactive background-process wakeup: if cmux confirms Codex
+          // already ended its turn (`lifecycle !== "running"`), an open `maistro ask` waiter is orphaned.
+          let bypassOrphanedWaiter = false;
+          if (canFallbackToCmux && harness.trim().toLowerCase() === "codex") {
+            const liveAgents = await pollCmuxLiveAgents();
+            const liveMatch = findMatchingLiveAgent(screen, liveAgents);
+            if (liveMatch?.lifecycle && liveMatch.lifecycle !== "running") {
+              bypassOrphanedWaiter = true;
+            }
+          }
+
+          if (bypassOrphanedWaiter) {
+            closeWaitersForScreen(screenId, "superseded");
+          } else {
+            const updated =
+              screen.mode === "ask" && screen.status === "pending"
+                ? store.answerScreen(screenId, response)
+                : store.recordExecution(screenId, response);
+            if (updated) {
+              cliWaiters.delete(screenId);
+              store.markDelivered(updated.id);
+              const out = JSON.stringify({
+                type: "answered",
+                screenId: updated.id,
+                response,
+              });
+              for (const cliWs of waiters) {
+                try {
+                  cliWs.send(out);
+                  cliWs.close();
+                } catch {}
+              }
+
+              if (canFallbackToCmux && selectedItems.length > 0) {
+                // Separate socket delivery from execution start: hold items in queued (dispatched="waiter")
+                // until the agent calls `maistro start`/PATCH or cmux reports `lifecycle === "running"`.
+                markItemsState("queued", "waiter", "Delivered to waiter — awaiting agent start…");
+                const timer = setTimeout(() => {
+                  void (async () => {
+                    pendingWaiterAcks.delete(screenId);
+                    const latest = store.getScreen(screenId);
+                    if (!latest || isTerminalForWaiter(latest)) return;
+                    const unacked = selectedItems.filter((id) => {
+                      const st = latest.itemStates?.[id];
+                      return st?.state === "queued" && st.dispatched === "waiter";
+                    });
+                    if (unacked.length === 0) return;
+
+                    const liveAgents = await pollCmuxLiveAgents();
+                    const match = findMatchingLiveAgent(latest, liveAgents);
+                    if (match?.lifecycle === "running") {
+                      markItemsState("running", "waiter", undefined, unacked);
+                      broadcastState();
+                      return;
+                    }
+
+                    // Waiter went unattended across an idle turn — fall back to cmux wake-up automatically!
+                    await attemptCmuxDispatch(latest, unacked, false);
+                    broadcastState();
+                  })();
+                }, WAITER_ACK_TIMEOUT_MS);
+                timer.unref?.();
+                pendingWaiterAcks.set(screenId, { timer, itemIds: [...selectedItems], response });
+              } else {
+                markItemsState("running", "waiter");
+              }
+
+              const finalScreen = store.getScreen(screenId) ?? updated;
+              broadcastState();
+              return Response.json({
+                ok: true,
+                dispatched: "waiter",
+                awaitingAck: canFallbackToCmux && selectedItems.length > 0,
+                screen: attachWaiterStatus(finalScreen),
+              });
+            }
+          }
+        }
 
         if (screen.mode === "ask" && screen.status === "pending") {
           store.answerScreen(screenId, response);
@@ -2481,55 +2675,15 @@ try {
           }
         }
 
-        const cmuxBin = getCmuxBin();
-        if (body.dispatchCmux !== false && cmuxTarget && cmuxBin) {
-          let effectiveHarness = harness;
-          if (!supportsCmuxHookWake(effectiveHarness) && cmuxSurfaceId) {
-            const liveAgents = await pollCmuxLiveAgents();
-            const liveOnSurface = liveAgents.find((a) => a.surfaceId === cmuxSurfaceId);
-            if (liveOnSurface) {
-              effectiveHarness = liveOnSurface.agent || effectiveHarness;
-            } else if (cachedCmuxTerminalSurfaceIds.has(cmuxSurfaceId)) {
-              markItemsState("queued", "queued");
-              broadcastState();
-              return Response.json({
-                ok: true,
-                dispatched: "queued",
-                target: cmuxTarget,
-                prompt,
-                warning: "Agent is no longer running in that cmux pane — queued & copied prompt instead of pasting into shell.",
-              });
-            }
-          }
-
-          const res = dispatchToCmux(cmuxBin, {
-            harness: effectiveHarness,
-            target: cmuxTarget,
-            workspaceId: cmuxWorkspaceId,
-            surfaceId: cmuxSurfaceId,
-            prompt,
-          });
-
-          if (res.exitCode === 0) {
-            markItemsState("running", "cmux");
-            broadcastState();
-            return Response.json({ ok: true, dispatched: "cmux", target: cmuxTarget, prompt });
-          }
-          const rawErr = res.stderr?.toString().trim() || `cmux dispatch exited with ${res.exitCode}`;
-          markItemsState("queued", "queued");
-          broadcastState();
-          return Response.json({
-            ok: true,
-            dispatched: "queued",
-            target: cmuxTarget,
-            prompt,
-            warning: `cmux dispatch unavailable (${rawErr}) — queued & copied prompt instead.`,
-          });
-        }
-
-        markItemsState("queued", "queued");
+        const cmuxOutcome = await attemptCmuxDispatch(screen, selectedItems, Boolean(body.forceCmux));
         broadcastState();
-        return Response.json({ ok: true, dispatched: "queued", prompt });
+        return Response.json({
+          ok: true,
+          dispatched: cmuxOutcome.dispatched,
+          ...(cmuxOutcome.target ? { target: cmuxOutcome.target } : {}),
+          prompt: cmuxOutcome.prompt,
+          ...(cmuxOutcome.warning ? { warning: cmuxOutcome.warning } : {}),
+        });
       }
 
       const screenActionMatch = pathname.match(/^\/api\/screens\/([^/]+)\/(archive|unarchive|delivered)$/);
@@ -2575,6 +2729,9 @@ try {
         }
         if (!patch || typeof patch !== "object" || Array.isArray(patch)) {
           return Response.json({ ok: false, error: "Expected patch object" }, { status: 400 });
+        }
+        if (patch.itemStates || patch.status) {
+          cancelPendingWaiterAck(screenId, false);
         }
         const updated = store.updateScreen(screenId, patch);
         if (!updated) {
@@ -2924,6 +3081,9 @@ try {
         }
 
         if (msg.type === "update_screen" && msg.screenId && msg.patch && typeof msg.patch === "object") {
+          if (msg.patch.itemStates || msg.patch.status) {
+            cancelPendingWaiterAck(msg.screenId, false);
+          }
           const updated = store.updateScreen(msg.screenId, msg.patch);
           if (updated) {
             closeWaitersIfTerminal(updated);
@@ -2934,7 +3094,10 @@ try {
 
         if (msg.type === "bulk_update" && Array.isArray(msg.ids) && msg.patch && typeof msg.patch === "object") {
           const updated = store.bulkUpdateScreens(msg.ids, msg.patch);
-          for (const r of updated) closeWaitersIfTerminal(r);
+          for (const r of updated) {
+            cancelPendingWaiterAck(r.id, false);
+            closeWaitersIfTerminal(r);
+          }
           if (updated.length > 0) broadcastState();
           return;
         }

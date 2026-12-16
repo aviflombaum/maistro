@@ -166,11 +166,13 @@ export interface ExecuteScreenPayload {
   attachments?: Record<string, AttachmentRef[]>;
   note: string;
   dispatchCmux?: boolean;
+  forceCmux?: boolean;
 }
 
 export interface ExecuteScreenResult {
   ok: boolean;
   dispatched?: "waiter" | "cmux" | "queued";
+  awaitingAck?: boolean;
   delivered?: boolean;
   dispatchedCmux?: boolean;
   target?: string;

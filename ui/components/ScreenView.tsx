@@ -711,6 +711,7 @@ export function ScreenView({
     itemIds: string[],
     singleItemId?: string,
     checklistsOverride?: Record<string, string[]>,
+    forceCmux = false,
   ) => {
     if (itemIds.length === 0 || submitting || executingItemId) return;
     if (singleItemId) {
@@ -719,7 +720,7 @@ export function ScreenView({
       setSubmitting(true);
     }
 
-    const dispatchCmux = !isWaiterLive && canDispatchCmux;
+    const dispatchCmux = canDispatchCmux;
     const cleanedComments = getCleanedComments(singleItemId);
     const effectiveChecklists = checklistsOverride
       ? { ...checklists, ...checklistsOverride }
@@ -743,6 +744,7 @@ export function ScreenView({
         ...(Object.keys(relevantAttachments).length > 0 ? { attachments: relevantAttachments } : {}),
         note: note.trim(),
         ...(dispatchCmux ? { dispatchCmux: true } : {}),
+        ...(forceCmux ? { forceCmux: true } : {}),
       });
 
       if (!res.ok) {
@@ -760,7 +762,9 @@ export function ScreenView({
         setSelectedItems(new Set());
         showToast(
           "success",
-          `Started ${itemIds.length} item${itemIds.length === 1 ? "" : "s"} on waiting agent`,
+          res.awaitingAck
+            ? `Delivered ${itemIds.length} item${itemIds.length === 1 ? "" : "s"} to waiter — auto-falling back to cmux if unacknowledged`
+            : `Started ${itemIds.length} item${itemIds.length === 1 ? "" : "s"} on waiting agent`,
         );
       } else if (res.dispatched === "cmux") {
         setSelectedItems(new Set());
@@ -794,7 +798,7 @@ export function ScreenView({
   }) => {
     if (submitting || executingItemId) return;
     setExecutingItemId(payload.itemId);
-    const dispatchCmux = !isWaiterLive && canDispatchCmux;
+    const dispatchCmux = canDispatchCmux;
     const cleanedComments = getCleanedComments(payload.itemId);
     try {
       const res = await executeScreen(screen.id, {
@@ -840,7 +844,7 @@ export function ScreenView({
   const handleLaunchReview = async (payload: { itemId: string } & ReviewRequest) => {
     if (submitting || executingItemId) return;
     setExecutingItemId(payload.itemId);
-    const dispatchCmux = !isWaiterLive && canDispatchCmux;
+    const dispatchCmux = canDispatchCmux;
     const cleanedComments = getCleanedComments(payload.itemId);
     try {
       const res = await executeScreen(screen.id, {
@@ -1107,6 +1111,16 @@ export function ScreenView({
   const screenPrs = screen.prs ?? [];
   const topLevelPrs = screenPrs.filter((p) => !p.blockId);
   const statusMeta = STATUS_META[screen.status];
+
+  const queuedBlockedEntries = useMemo(
+    () =>
+      Object.entries(screen.itemStates ?? {}).filter(
+        ([, st]) => st.state === "queued" && st.dispatched === "queued",
+      ),
+    [screen.itemStates],
+  );
+  const queuedBlockedIds = useMemo(() => queuedBlockedEntries.map(([id]) => id), [queuedBlockedEntries]);
+  const queuedBlockedReason = queuedBlockedEntries.find(([, st]) => st.summary)?.[1]?.summary;
 
   const formatPrLabel = (pr: PrRef): string => {
     if (pr.title) return pr.number && !pr.title.includes(`#${pr.number}`) ? `PR #${pr.number}: ${pr.title}` : pr.title;
@@ -1924,6 +1938,52 @@ export function ScreenView({
             </div>
           )}
 
+          {/* Persistent Queued Dispatch Recovery Banner (safe draft protection + 1-click Retry / Force Paste) */}
+          {queuedBlockedIds.length > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-500/35 bg-amber-500/[0.08] px-6 py-2 text-xs text-amber-800 dark:text-amber-200">
+              <span className="flex items-center gap-2 min-w-0">
+                <span className="size-2 shrink-0 rounded-full bg-amber-500" />
+                <span>
+                  <strong>
+                    {queuedBlockedIds.length} item{queuedBlockedIds.length === 1 ? "" : "s"} queued
+                  </strong>{" "}
+                  — {queuedBlockedReason || "No active waiter or cmux surface accepted the paste"} (prompt copied to clipboard).
+                </span>
+              </span>
+              {canDispatchCmux && (
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    disabled={submitting || Boolean(executingItemId)}
+                    onClick={() => void handleExecuteItems(queuedBlockedIds)}
+                    className="h-6 border-amber-500/40 bg-background/60 px-2 text-[11px] hover:bg-amber-500/15"
+                  >
+                    Retry Dispatch
+                  </Button>
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="xs"
+                        disabled={submitting || Boolean(executingItemId)}
+                        onClick={() => void handleExecuteItems(queuedBlockedIds, undefined, undefined, true)}
+                        className="h-6 border-amber-500/40 bg-background/60 px-2 text-[11px] hover:bg-amber-500/15"
+                      >
+                        Force Paste
+                      </Button>
+                    </TooltipTrigger>
+                    <TooltipContent>
+                      Sends `cmux paste --force --submit`, overwriting any unsent text currently in the target prompt
+                    </TooltipContent>
+                  </Tooltip>
+                </div>
+              )}
+            </div>
+          )}
+
           {/* Anti-hijack toast */}
           {pendingSwitchScreen && pendingSwitchScreen.id !== screen.id && (
             <div
@@ -2273,8 +2333,13 @@ export function ScreenView({
                               )}
                               {itemExec.state === "queued" && (
                                 <>
-                                  <span className="size-1.5 rounded-full bg-amber-500" />
-                                  <span>Queued</span>
+                                  <span
+                                    className={cn(
+                                      "size-1.5 rounded-full bg-amber-500",
+                                      itemExec.dispatched === "waiter" && "animate-pulse",
+                                    )}
+                                  />
+                                  <span>{itemExec.dispatched === "waiter" ? "Waking…" : "Queued"}</span>
                                 </>
                               )}
                               {itemExec.state === "review" && (

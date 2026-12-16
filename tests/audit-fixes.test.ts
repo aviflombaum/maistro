@@ -315,4 +315,332 @@ process.exit(0);
       } catch {}
     }
   });
+
+  test("orphaned idle Codex waiter bypasses dead socket immediately, while reactive waiter falls back to cmux on ack timeout", async () => {
+    const tmpDir = mkdtempSync(join(tmpdir(), "maistro-waiter-ack-"));
+    const logPath = join(tmpDir, "cmux-paste.jsonl");
+    const fakeCmuxPath = join(tmpDir, "cmux");
+    writeFileSync(
+      fakeCmuxPath,
+      `#!/usr/bin/env bun
+import { appendFileSync, readFileSync } from "node:fs";
+const args = process.argv.slice(2);
+if (args[0] === "tree") {
+  console.log(JSON.stringify({
+    windows: [{
+      workspaces: [{
+        id: "WS-AGENTS",
+        title: "Agents",
+        selected: true,
+        panes: [{
+          surfaces: [
+            { id: "SURF-CODEX", type: "terminal", tty: "/dev/ttys991" },
+            { id: "SURF-AGY", type: "terminal", tty: "/dev/ttys992" }
+          ]
+        }]
+      }]
+    }]
+  }));
+  process.exit(0);
+}
+if (args[0] === "sessions") {
+  console.log(JSON.stringify({
+    sessions: [
+      {
+        session_id: "sess-codex-idle",
+        agent: "codex",
+        agent_lifecycle: "idle",
+        workspace_id: "WS-AGENTS",
+        surface_id: "SURF-CODEX",
+        stored_pid_exists: true
+      },
+      {
+        session_id: "sess-agy-idle",
+        agent: "antigravity",
+        agent_lifecycle: "idle",
+        workspace_id: "WS-AGENTS",
+        surface_id: "SURF-AGY",
+        stored_pid_exists: true
+      }
+    ]
+  }));
+  process.exit(0);
+}
+const stdin = args.includes("-") ? readFileSync(0, "utf8") : "";
+appendFileSync(${JSON.stringify(logPath)}, JSON.stringify({ args, stdin }) + "\\n");
+process.exit(0);
+`,
+      "utf8",
+    );
+    chmodSync(fakeCmuxPath, 0o755);
+
+    const port = await getFreePort();
+    const proc = Bun.spawn([process.execPath, DAEMON_PATH], {
+      stdio: ["ignore", "pipe", "pipe"],
+      env: {
+        ...process.env,
+        MAISTRO_PORT: String(port),
+        MAISTRO_DISABLE_POLL: "1",
+        MAISTRO_NO_OPEN: "1",
+        MAISTRO_WAITER_ACK_MS: "160",
+        MAISTRO_STATE_DIR: tmpDir,
+        PATH: `${tmpDir}:${process.env.PATH ?? ""}`,
+      },
+    });
+
+    try {
+      const base = `http://127.0.0.1:${port}`;
+      for (let i = 0; i < 40; i++) {
+        try {
+          const r = await fetch(`${base}/api/status`, { signal: AbortSignal.timeout(300) });
+          if (r.ok) break;
+        } catch {
+          await Bun.sleep(50);
+        }
+      }
+
+      // 1. Orphaned idle Codex waiter -> bypassed immediately onto cmux paste --submit
+      const codexRes = await fetch(`${base}/api/screens`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          workspace: "desk",
+          mode: "ask",
+          silent: true,
+          provenance: {
+            harness: "codex",
+            sessionId: "sess-codex-idle",
+            cmuxWorkspaceId: "WS-AGENTS",
+            cmuxSurfaceId: "SURF-CODEX",
+          },
+          spec: { title: "Codex ask", blocks: [{ kind: "task", id: "sean", title: "Sean queue" }] },
+        }),
+      });
+      const codexScreen = (await codexRes.json()) as { id: string };
+      const codexWaiter = new WebSocket(
+        `ws://127.0.0.1:${port}/ws?role=cli&screenId=${encodeURIComponent(codexScreen.id)}`,
+      );
+      await new Promise<void>((res, rej) => {
+        codexWaiter.onopen = () => res();
+        codexWaiter.onerror = () => rej(new Error("ws failed"));
+      });
+
+      const codexExec = await fetch(`${base}/api/screens/${codexScreen.id}/execute`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "execute_selected", selectedItems: ["sean"] }),
+      });
+      const codexExecBody = (await codexExec.json()) as { ok: boolean; dispatched: string };
+      expect(codexExecBody.ok).toBe(true);
+      expect(codexExecBody.dispatched).toBe("cmux");
+      codexWaiter.close();
+
+      // 2. Reactive harness waiter (unacknowledged) -> starts queued (dispatched="waiter"), falls back to cmux after 160ms
+      const agyRes = await fetch(`${base}/api/screens`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          workspace: "desk",
+          mode: "ask",
+          silent: true,
+          provenance: {
+            harness: "antigravity",
+            sessionId: "sess-agy-idle",
+            cmuxWorkspaceId: "WS-AGENTS",
+            cmuxSurfaceId: "SURF-AGY",
+          },
+          spec: { title: "AGY ask", blocks: [{ kind: "task", id: "cal", title: "Calendar sync" }] },
+        }),
+      });
+      const agyScreen = (await agyRes.json()) as { id: string };
+      const agyWaiter = new WebSocket(
+        `ws://127.0.0.1:${port}/ws?role=cli&screenId=${encodeURIComponent(agyScreen.id)}`,
+      );
+      await new Promise<void>((res, rej) => {
+        agyWaiter.onopen = () => res();
+        agyWaiter.onerror = () => rej(new Error("ws failed"));
+      });
+
+      const agyExec = await fetch(`${base}/api/screens/${agyScreen.id}/execute`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "execute_selected", selectedItems: ["cal"] }),
+      });
+      const agyExecBody = (await agyExec.json()) as {
+        ok: boolean;
+        dispatched: string;
+        awaitingAck?: boolean;
+        screen: { itemStates?: Record<string, { state: string; dispatched?: string }> };
+      };
+      expect(agyExecBody.ok).toBe(true);
+      expect(agyExecBody.dispatched).toBe("waiter");
+      expect(agyExecBody.awaitingAck).toBe(true);
+      expect(agyExecBody.screen.itemStates?.cal?.state).toBe("queued");
+      expect(agyExecBody.screen.itemStates?.cal?.dispatched).toBe("waiter");
+
+      // Wait for 160ms watchdog + async cmux poll/paste subprocesses to complete
+      let afterFallback: {
+        screen: { itemStates?: Record<string, { state: string; dispatched?: string }> };
+      } = { screen: {} };
+      for (let i = 0; i < 35; i++) {
+        await Bun.sleep(40);
+        const afterFallbackRes = await fetch(`${base}/api/screens/${agyScreen.id}`);
+        afterFallback = (await afterFallbackRes.json()) as typeof afterFallback;
+        if (afterFallback.screen.itemStates?.cal?.state === "running") break;
+      }
+      expect(afterFallback.screen.itemStates?.cal?.state).toBe("running");
+      expect(afterFallback.screen.itemStates?.cal?.dispatched).toBe("cmux");
+
+      // 3. Reactive harness waiter that DOES acknowledge via `maistro start` (PATCH running) -> zero duplicate cmux paste!
+      const ackRes = await fetch(`${base}/api/screens`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          workspace: "desk",
+          mode: "ask",
+          silent: true,
+          provenance: {
+            harness: "antigravity",
+            sessionId: "sess-agy-idle",
+            cmuxWorkspaceId: "WS-AGENTS",
+            cmuxSurfaceId: "SURF-AGY",
+          },
+          spec: { title: "AGY acked", blocks: [{ kind: "task", id: "mail", title: "Mail task" }] },
+        }),
+      });
+      const ackScreen = (await ackRes.json()) as { id: string };
+      const ackWaiter = new WebSocket(
+        `ws://127.0.0.1:${port}/ws?role=cli&screenId=${encodeURIComponent(ackScreen.id)}`,
+      );
+      await new Promise<void>((res, rej) => {
+        ackWaiter.onopen = () => res();
+        ackWaiter.onerror = () => rej(new Error("ws failed"));
+      });
+
+      const pastesBeforeAckTest = readFileSync(logPath, "utf8").trim().split("\n").length;
+      await fetch(`${base}/api/screens/${ackScreen.id}/execute`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "execute_selected", selectedItems: ["mail"] }),
+      });
+      await fetch(`${base}/api/screens/${ackScreen.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          itemStates: { mail: { state: "running", updatedAt: Date.now() } },
+        }),
+      });
+      await Bun.sleep(240);
+      const pastesAfterAckTest = readFileSync(logPath, "utf8").trim().split("\n").length;
+      expect(pastesAfterAckTest).toBe(pastesBeforeAckTest);
+    } finally {
+      proc.kill();
+      try {
+        rmSync(tmpDir, { recursive: true, force: true });
+      } catch {}
+    }
+  });
+
+  test("cmux paste draft collision safely queues with clear reason and forceCmux passes --force", async () => {
+    const tmpDir = mkdtempSync(join(tmpdir(), "maistro-cmux-draft-"));
+    const logPath = join(tmpDir, "cmux-force.jsonl");
+    const fakeCmuxPath = join(tmpDir, "cmux");
+    writeFileSync(
+      fakeCmuxPath,
+      `#!/usr/bin/env bun
+import { appendFileSync, readFileSync } from "node:fs";
+const args = process.argv.slice(2);
+if (args[0] === "tree" || args[0] === "sessions") {
+  console.log("{}");
+  process.exit(0);
+}
+if (args[0] === "paste" && !args.includes("--force")) {
+  console.error("target agent prompt holds text someone is typing");
+  process.exit(1);
+}
+const stdin = args.includes("-") ? readFileSync(0, "utf8") : "";
+appendFileSync(${JSON.stringify(logPath)}, JSON.stringify({ args, stdin }) + "\\n");
+process.exit(0);
+`,
+      "utf8",
+    );
+    chmodSync(fakeCmuxPath, 0o755);
+
+    const port = await getFreePort();
+    const proc = Bun.spawn([process.execPath, DAEMON_PATH], {
+      stdio: ["ignore", "pipe", "pipe"],
+      env: {
+        ...process.env,
+        MAISTRO_PORT: String(port),
+        MAISTRO_DISABLE_POLL: "1",
+        MAISTRO_NO_OPEN: "1",
+        MAISTRO_STATE_DIR: tmpDir,
+        PATH: `${tmpDir}:${process.env.PATH ?? ""}`,
+      },
+    });
+
+    try {
+      const base = `http://127.0.0.1:${port}`;
+      for (let i = 0; i < 40; i++) {
+        try {
+          const r = await fetch(`${base}/api/status`, { signal: AbortSignal.timeout(300) });
+          if (r.ok) break;
+        } catch {
+          await Bun.sleep(50);
+        }
+      }
+
+      const createRes = await fetch(`${base}/api/screens`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          workspace: "draft-test",
+          mode: "show",
+          silent: true,
+          provenance: {
+            harness: "codex",
+            cmuxWorkspaceId: "WS-DRAFT",
+            cmuxSurfaceId: "SURF-DRAFT",
+          },
+          spec: { title: "Draft guard", blocks: [{ kind: "task", id: "t1", title: "Ship feature" }] },
+        }),
+      });
+      const created = (await createRes.json()) as { id: string };
+
+      // 1. Default safe execution refuses to clobber terminal draft and records clear summary
+      const firstExec = await fetch(`${base}/api/screens/${created.id}/execute`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "execute_selected", selectedItems: ["t1"] }),
+      });
+      const firstBody = (await firstExec.json()) as { ok: boolean; dispatched: string; warning?: string };
+      expect(firstBody.ok).toBe(true);
+      expect(firstBody.dispatched).toBe("queued");
+      expect(firstBody.warning).toContain("unsent text or an open dialog");
+
+      const screenAfterFirst = (await (await fetch(`${base}/api/screens/${created.id}`)).json()) as {
+        screen: { itemStates?: Record<string, { state: string; dispatched?: string; summary?: string }> };
+      };
+      expect(screenAfterFirst.screen.itemStates?.t1?.state).toBe("queued");
+      expect(screenAfterFirst.screen.itemStates?.t1?.summary).toContain("unsent text or an open dialog");
+
+      // 2. Explicit Force Paste (`forceCmux: true`) passes `--force` and transitions to running
+      const forceExec = await fetch(`${base}/api/screens/${created.id}/execute`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "execute_selected", selectedItems: ["t1"], forceCmux: true }),
+      });
+      const forceBody = (await forceExec.json()) as { ok: boolean; dispatched: string };
+      expect(forceBody.ok).toBe(true);
+      expect(forceBody.dispatched).toBe("cmux");
+
+      const calls = JSON.parse(readFileSync(logPath, "utf8").trim()) as { args: string[] };
+      expect(calls.args).toContain("--force");
+    } finally {
+      proc.kill();
+      try {
+        rmSync(tmpDir, { recursive: true, force: true });
+      } catch {}
+    }
+  });
 });
