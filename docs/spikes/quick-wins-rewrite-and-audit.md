@@ -8,16 +8,15 @@ These fit in patch or minor releases, in this order. Each is useful alone.
 
 | # | What | Why now | Size |
 | --- | --- | --- | --- |
-| 1 | **Installer checks for Xcode Command Line Tools** and says what to do | The curl install fails on a clean Mac today (see the audit below) | tiny |
-| 2 | **Event log**: a `screen_events` row for every stage change | Insights need it and the history cannot be rebuilt later. No UI. | small |
-| 3 | **Merge means done**: poll linked PRs with `gh`, file the ticket on merge, show CI and review state on the chip | Six linked PRs show as open today although all are merged | small |
-| 4 | **Search that works**: FTS5 over the whole ticket in `maistro search` and Cmd-K | "sparkle" finds 1 of the 8 tickets that mention it | small |
-| 5 | **Reopen**: Open, Focus or Resume buttons on a ticket, using the stored session id | 114 of 136 tickets already store one | small |
-| 6 | **Start a ticket in a terminal**: the "New agent" sheet for Ghostty, Rex and cmux | First step of the control plane, reuses the claim flow | small to medium |
+| 1 | **Event log**: a `screen_events` row for every stage change | Insights need it and the history cannot be rebuilt later. No UI. | small |
+| 2 | **Merge means done**: poll linked PRs with `gh`, file the ticket on merge, show CI and review state on the chip | Six linked PRs show as open today although all are merged | small |
+| 3 | **Search that works**: FTS5 over the whole ticket in `maistro search` and Cmd-K | "sparkle" finds 1 of the 8 tickets that mention it | small |
+| 4 | **Reopen**: Open, Focus or Resume buttons on a ticket, using the stored session id | 114 of 136 tickets already store one | small |
+| 5 | **Start a ticket in a terminal**: the "New agent" sheet for Ghostty, Rex and cmux | First step of the control plane, reuses the claim flow | small to medium |
 
-If only one happens this week, make it 3. It removes a manual step done several times a day. Items 1 and 2 are cheap enough to ride along with it.
+If only one happens this week, make it 2. It removes a manual step done several times a day. Item 1 is cheap enough to ride along with it.
 
-A zero-code version of item 4 exists today: QMD is installed on this Mac and already does hybrid keyword, vector and reranked search over Markdown, with its index in SQLite. mAIstro can export tickets as Markdown, so a `qmd collection add` on an export folder gives meaning-based recall before mAIstro has any of its own. [local: `qmd --help`, `qmd status`] QMD is also the closest prior art for the indexing design in [search-and-recall.md](search-and-recall.md): one SQLite file, BM25 and vectors combined, chunking, and an MCP server so agents can search too.
+A zero-code version of item 3 exists today: QMD is installed on this Mac and already does hybrid keyword, vector and reranked search over Markdown, with its index in SQLite. mAIstro can export tickets as Markdown, so a `qmd collection add` on an export folder gives meaning-based recall before mAIstro has any of its own. [local: `qmd --help`, `qmd status`] QMD is also the closest prior art for the indexing design in [search-and-recall.md](search-and-recall.md): one SQLite file, BM25 and vectors combined, chunking, and an MCP server so agents can search too.
 
 ## Is there a benefit to rewriting in Rust (or anything else)?
 
@@ -67,9 +66,9 @@ The 90 MB download is the one cost worth watching. If it ever matters, look at w
 | --- | --- | --- |
 | DMG | Fresh macOS 26 VM account, 1.4.0, including setup and the ledger recovery test | Works [local] |
 | Homebrew | GitHub's clean `macos-26` runner: install, reinstall, uninstall | Works [local: tap CI] |
-| `curl … install.sh \| bash` | Fresh macOS 26 VM with no developer tools | **Fails.** It installs Bun, then `git clone` hits macOS's "no developer tools" stub and the install stops with no clear message. [local] |
+| `curl … install.sh \| bash` | Fresh macOS 26 VM with no developer tools | Stops at `git clone`, because macOS has no `git` until the Xcode Command Line Tools are installed. Not tested on a Mac that has them. [local] |
 
-The curl path needs the Xcode Command Line Tools for `git` and for building the app, and the README says so, but the installer does not check and the site's install card only says "Needs Bun". Fix: have the installer run `xcode-select -p` first and stop with one clear line (`xcode-select --install`), and add the requirement to the site's install card. The DMG is already the primary download, so new users are mostly not affected.
+This is not worth fixing. The curl path is the source install, the README lists the Command Line Tools as a requirement, and the audience is developers running coding agents, who all have them. Decided 2026-12-16: no installer check. The DMG is the primary download for everyone else.
 
 Not tested by anyone yet: a real person downloading the DMG in a browser and getting past Gatekeeper's first-launch warning (the build is not notarized), and a Sparkle update between two installed versions. Those are the two things to ask a friend to try.
 
