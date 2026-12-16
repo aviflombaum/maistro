@@ -40,7 +40,7 @@ tart clone maistro-clean maistro-candidate
 tart run maistro-candidate
 ```
 
-Test the package before installing any development tools. Check the version, CLI path, persistent inbox after restart and a real claim with cmux. Test a source install and migration in another clone. Never copy a real ledger, personal logins or signing keys to the guest. A local ad hoc build can test packaging. Check the actual browser download on a clean Mac to exercise Gatekeeper.
+Test the package before installing any development tools. Check the version, CLI path, persistent inbox after restart and a real claim with Ghostty, Rex, or cmux. Test a source install and migration in another clone. Never copy a real ledger, personal logins or signing keys to the guest. A local ad hoc build can test packaging. Check the actual browser download on a clean Mac to exercise Gatekeeper.
 
 ### Verify ledger recovery before release
 

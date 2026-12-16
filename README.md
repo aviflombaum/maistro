@@ -10,7 +10,7 @@
 [![Runtime: Bun](https://img.shields.io/badge/Runtime-Bun-E8A849?style=flat-square)](https://bun.sh)
 [![Built for Ghostty, Rex & cmux](https://img.shields.io/badge/Terminals-Ghostty%20%2B%20Rex%20%2B%20cmux-6366F1?style=flat-square)](https://ghostty.org)
 
-[Website](https://maistro.avi.nyc) · [Quick Install](#-60-second-omakase-install) · [Features](#-highlights) · [CLI Reference](#-cli-reference) · [Contributing](CONTRIBUTING.md)
+[Website](https://maistro.avi.nyc) · [Quick Install](#-60-second-omakase-install) · [Features](#-highlights) · [Terminals](#-terminal-support) · [CLI Reference](#-cli-reference) · [Contributing](CONTRIBUTING.md)
 
 </div>
 
@@ -82,6 +82,20 @@ Click any line in a `diff` or `code` block to attach targeted feedback (`comment
 When an agent finishes work, it reports back via `maistro review <screenId> --artifact ... --pr ...`. Inspect metrics, open linked PRs in one click, and hit **Approve Done** to index the outcome in SQLite:
 
 ![mAIstro To Review stage with linked artifact and GitHub PR](docs/assets/maistro-review.png)
+
+---
+
+## 🖥️ Terminal Support
+
+`mAIstro` ships first-class adapters for **Ghostty**, **Rex**, and **`cmux`**, all running side-by-side through a unified `TerminalAdapter` layer (`src/terminals/`):
+
+| Terminal | How It Connects | What Works |
+| --- | --- | --- |
+| **[Ghostty](https://ghostty.org)** | macOS AppleScript (`1.3+`, enabled by default) + TTY process scan | Auto-captured provenance, Live Agents sidebar, 1-click tab/pane focus, and direct prompt dispatch |
+| **[Rex](https://www.superlogical.com/rex)** | `rex` CLI over Unix socket + native OSC 7501 `program_status` | Auto-captured `REX_BLOCK` provenance, native Live Agents lifecycle status, 1-click session/block focus, and direct prompt dispatch |
+| **[`cmux`](https://cmux.dev)** | `cmux` CLI + TTY process scan | Auto-captured workspace/surface provenance, Live Agents sidebar, 1-click surface focus, and direct prompt dispatch |
+
+**Using another terminal?** Especially if your shell is built on Ghostty (`libghostty`) or exposes a CLI, IPC socket, or AppleScript API, the [`TerminalAdapter` guide](docs/terminal-adapters.md) walks through adding a self-contained adapter via PR. Maintainer support stays focused on Ghostty, Rex, and `cmux`, while community-maintained adapters are welcome.
 
 ---
 
@@ -187,6 +201,6 @@ Minimal local config lives at `~/.config/maistro/config.json` (created automatic
 
 ## 🤝 Contributing & License
 
-`mAIstro` is an opinionated, local-first tool built for daily speed. Bugfixes, macOS/`WKWebView` polish, and docs PRs are welcome directly — for larger features, please open an issue first (see [CONTRIBUTING.md](CONTRIBUTING.md)).
+`mAIstro` is an opinionated, local-first tool built for daily speed. Bugfixes, macOS/`WKWebView` polish, docs PRs, and community-maintained [terminal adapters](docs/terminal-adapters.md) are welcome directly — for larger features, please open an issue first (see [CONTRIBUTING.md](CONTRIBUTING.md)).
 
 Released under the [MIT License](LICENSE). Built by [Avi Flombaum](https://avi.nyc).

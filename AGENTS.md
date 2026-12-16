@@ -4,14 +4,15 @@ Guide for coding agents and contributors working on the `maistro` repository its
 
 ## What This Repo Is
 
-`maistro` (`mAIstro`) is a local-first native macOS + `cmux` agent orchestration inbox and SQLite decision ledger (`http://127.0.0.1:4747`). Agents push structured JSON specs via the CLI, the user triages and dispatches work in `mAIstro.app` (or the browser), and agents report completion stages back to the daemon.
+`maistro` (`mAIstro`) is a local-first native macOS agent orchestration inbox and SQLite decision ledger (`http://127.0.0.1:4747`) with first-class **Ghostty**, **Rex**, and **`cmux`** terminal integration. Agents push structured JSON specs via the CLI, the user triages and dispatches work in `mAIstro.app` (or the browser), and agents report completion stages back to the daemon.
 
 ## Repository Map
 
 | Path | Responsibility |
 | --- | --- |
-| `bin/maistro.ts` | Bun CLI entrypoint (`ask`, `show`, `validate`, `review`, `done`, `waiting`, `file`, `artifact`, `pr`, `item-state`, `reply`, `workspaces`, `history`, `get`, `wait`, `update`, `move`, `dismiss`, `prune-stale`, `search`, `archive`, `export`, `open`, `setup`, `doctor`, `install`, `uninstall`, `status`, `stop`, `version`). |
-| `src/daemon.ts` | HTTP + WebSocket server (`127.0.0.1:4747`), static UI serving (`dist/ui`), CLI waiter registry, `cmux` Live Agents poller & dispatcher (`formatExecutePrompt`), inline Q&A thread streaming, deferred/skill endpoints. |
+| `bin/maistro.ts` | Bun CLI entrypoint (`ask`, `show`, `validate`, `jobs`, `claim`, `start`, `review`, `done`, `waiting`, `file`, `artifact`, `pr`, `item-state`, `reply`, `workspaces`, `history`, `get`, `wait`, `update`, `move`, `dismiss`, `prune-stale`, `search`, `archive`, `export`, `open`, `completions`, `setup`, `doctor`, `install`, `uninstall`, `upgrade`, `status`, `stop`, `logs`, `version`). |
+| `src/daemon.ts` | HTTP + WebSocket server (`127.0.0.1:4747`), static UI serving (`dist/ui`), CLI waiter registry, Live Agents poller & dispatcher (`formatExecutePrompt` via `src/terminals/`), inline Q&A thread streaming, deferred/skill endpoints. |
+| `src/terminals/` | Unified `TerminalAdapter` registry (`index.ts`), shared TTY process scanner (`tty.ts`), and first-class adapters for Ghostty (`ghostty.ts`), Rex (`rex.ts`), and `cmux` (`cmux.ts`). See `docs/terminal-adapters.md`. |
 | `src/store.ts` | `PaletteStore` over `bun:sqlite` (WAL mode), additive migrations, decision indexing, search, and automatic screen stage promotion (`running` → `review` → `done`). |
 | `src/types.ts` | Shared TypeScript types (`PaletteSpec`, `PaletteBlock`, `ScreenStatus`, `ItemExecState`, `ScreenRecord`, `ScreenUpdatePatch`, `StateBroadcast`). |
 | `src/validate.ts` | Strict schema validator for palette JSON specs (`maistro validate`). |
@@ -22,8 +23,9 @@ Guide for coding agents and contributors working on the `maistro` repository its
 | `scripts/build-app.ts` | Compiles `macos/MaistroApp.swift` + iconset into `dist/mAIstro.app` (`--install` copies to `~/Applications/mAIstro.app`). |
 | `scripts/watch-ui.ts` | Watch-mode frontend rebuilds. |
 | `skill/` | Core agent skill definition (`SKILL.md` + `references/{components,patterns,history-and-resume}.md`). |
-| `starter-skills/` | Optional MIT-licensed companion skills (`delegate-claude`, `delegate-codex`) installed during Omakase setup. |
-| `tests/daemon.test.ts` | End-to-end integration tests running an isolated ephemeral-port daemon and in-memory/temp SQLite DBs. |
+| `starter-skills/` | Optional MIT-licensed companion skills (`delegate-claude`, `delegate-codex`, `delegate-agy`) installed during Omakase setup. |
+| `maintainer-skills/` | Maintainer-only skills (`maistro-changelog`, `maistro-release`) for changelog reconciliation and macOS release verification. |
+| `tests/` | Integration and unit tests (`daemon.test.ts`, `ghostty.test.ts`, `rex.test.ts`, `setup.test.ts`, `release.test.ts`, etc.) running against isolated ephemeral daemons and temp SQLite DBs. |
 
 ## Related System Paths & Integrations
 
@@ -36,7 +38,9 @@ Guide for coding agents and contributors working on the `maistro` repository its
 | **Native macOS app** | `~/Applications/mAIstro.app` | Built via `bun run build:app --install` (or `bun run install:app`). |
 | **SQLite DB & daemon log** | `~/.local/state/maistro/palette.db`<br>`~/.local/state/maistro/daemon.log` | Default canonical state directory. Never change the schema without additive migrations. |
 | **Deferred items** | `<repo>/.maistro/deferred/`<br>`~/.local/state/maistro/deferred/` | Markdown files written when the user clicks **Punt** on an item. |
-| **`cmux` CLI** | `/Applications/cmux.app/Contents/Resources/bin/cmux` | Polled by `src/daemon.ts` for Live Agents and used to dispatch execution prompts and focus surfaces. |
+| **Ghostty** | macOS AppleScript (`osascript`) + TTY scan | Polled by `src/terminals/ghostty.ts` (only when Ghostty is already running) for Live Agents, pane focus, and prompt dispatch. |
+| **Rex CLI** | `REX_BIN_DIR/rex` or `~/Library/Application Support/com.superlogical.rex/.../rex` | Polled by `src/terminals/rex.ts` over Unix socket (`REX_SERVER`) for native OSC 7501 `program_status` Live Agents, session/block focus, and prompt dispatch. |
+| **`cmux` CLI** | `/Applications/cmux.app/Contents/Resources/bin/cmux` | Polled by `src/terminals/cmux.ts` for Live Agents, surface focus, and prompt dispatch. |
 
 ## Stage & Lifecycle Model
 

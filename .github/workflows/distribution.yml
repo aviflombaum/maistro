@@ -2,6 +2,12 @@ name: macOS distribution
 on:
   pull_request:
     branches: [main]
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - 'LICENSE'
+      - 'skill/references/**'
+      - 'maintainer-skills/**'
   push:
     tags: ['v*']
   workflow_dispatch:
