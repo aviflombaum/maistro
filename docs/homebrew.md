@@ -1,10 +1,10 @@
 # Rehearse a Homebrew release
 
-The cask installs the same signed DMG as the website. Homebrew owns the CLI link. Use a disposable logged-in Mac for each architecture. Start from a clean snapshot with Homebrew available and no existing mAIstro installation.
+The cask installs the same ad hoc DMG as the direct download. Homebrew owns the CLI link. Use a disposable logged-in Mac for each architecture. Start from a clean snapshot with Homebrew available and no existing mAIstro installation.
 
 ## Generate the candidate
 
-Use the release checkout with both final, signed and stapled images in `dist/`. The generator reads the stable version from `package.json` and verifies each image before hashing. The two filenames must be `mAIstro-<version>-arm64.dmg` and `mAIstro-<version>-x64.dmg`. Never replace a published image in place.
+Use the release checkout with both tested release images in `dist/`. The generator reads the stable version from `package.json` and checks each disk image for corruption before hashing. Verify the Sparkle signatures separately. Homebrew can flag a missing Developer ID or notarization. Keep normal quarantine checks enabled. The two filenames must be `mAIstro-<version>-arm64.dmg` and `mAIstro-<version>-x64.dmg`. Never replace a published image in place.
 
 ```bash
 set -eu

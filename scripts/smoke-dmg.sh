@@ -3,6 +3,12 @@
 set -euo pipefail
 image=${1:?Pass a DMG path}
 expected=$(basename "$image" | sed -E 's/^mAIstro-([0-9]+\.[0-9]+\.[0-9]+)-(arm64|x64)\.dmg$/\1/')
+case "$image" in
+  *-arm64.dmg) arch=arm64; cpu=arm64 ;;
+  *-x64.dmg) arch=x64; cpu=x86_64 ;;
+  *) exit 1 ;;
+esac
+test "$(uname -m)" = "$cpu"
 work=$(mktemp -d /tmp/maistro.XXXXXXXX)
 mount=$work/mount
 hdiutil attach -readonly -nobrowse -mountpoint "$mount" "$image"
@@ -15,6 +21,15 @@ codesign --verify --strict --deep mAIstro.app
 export HOME="$work" PATH=/usr/bin:/bin MAISTRO_PORT=$((48000 + RANDOM % 10000))
 export MAISTRO_NO_OPEN=1 MAISTRO_DISABLE_POLL=1 MAISTRO_STATE_DIR="$work/state"
 bin="$work/mAIstro.app/Contents/MacOS"
+if [[ -n ${SPARKLE_PUBLIC_KEY:-} ]]; then
+  info=mAIstro.app/Contents/Info.plist
+  test "$(plutil -extract SUPublicEDKey raw -o - "$info")" = "$SPARKLE_PUBLIC_KEY"
+  test "$(plutil -extract CFBundleVersion raw -o - "$info")" = "$BUILD_NUMBER"
+  test "$(plutil -extract SUFeedURL raw -o - "$info")" = "https://github.com/aviflombaum/maistro/releases/latest/download/appcast-$arch.xml"
+  for file in mAIstro maistro-daemon maistro-cli; do
+    lipo -verify_arch "$cpu" "$bin/$file"
+  done
+fi
 ln -s "$bin/maistro-cli" "$work/maistro"
 test "$(./maistro version)" = "$expected"
 test "$(plutil -extract CFBundleShortVersionString raw mAIstro.app/Contents/Info.plist)" = "$expected"

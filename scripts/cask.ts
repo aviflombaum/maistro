@@ -37,8 +37,7 @@ end
 
 async function checksum(directory: string, arch: "arm64" | "x64") {
   const path = resolve(directory, `mAIstro-${version}-${arch}.dmg`);
-  execFileSync("/usr/bin/codesign", ["--verify", "--strict", path], { stdio: ["ignore", 2, 2] });
-  execFileSync("/usr/bin/xcrun", ["stapler", "validate", path], { stdio: ["ignore", 2, 2] });
+  execFileSync("/usr/bin/hdiutil", ["verify", path], { stdio: ["ignore", 2, 2] });
   const hash = new Bun.CryptoHasher("sha256");
   for await (const chunk of Bun.file(path).stream()) hash.update(chunk);
   return hash.digest("hex");
