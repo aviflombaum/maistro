@@ -1220,6 +1220,28 @@ echo answer
 });
 
 describe("maistro SQLite persistence and decision ledger", () => {
+  test("applies durable WAL settings to every file-backed writer, including reopen", () => {
+    const dir = mkdtempSync(join(tmpdir(), "maistro-durability-"));
+    try {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const store = new PaletteStore({ path: join(dir, "ledger.db"), persisted: true, isCanonicalDefault: false });
+        try {
+          expect(store.sqliteDiagnostics()).toMatchObject({
+            version: expect.stringMatching(/^3\./),
+            sourceId: expect.stringMatching(/.+/),
+            journalMode: "wal",
+            synchronous: 2,
+            ...(process.platform === "darwin" ? { fullfsync: 1 } : {}),
+          });
+        } finally {
+          store.close();
+        }
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test("persists screens and normalized decisions across daemon restarts", async () => {
     const tempDir = mkdtempSync(join(tmpdir(), "maistro-test-"));
     const stateFile = join(tempDir, "state.json");
@@ -1301,6 +1323,7 @@ describe("maistro SQLite persistence and decision ledger", () => {
         workspaceCount: number;
       };
       expect(status.persisted).toBe(true);
+      expect(status).toMatchObject({ sqlite: { journalMode: "wal", synchronous: 2 } });
       expect(status.screenCount).toBe(1);
       expect(status.workspaceCount).toBe(1);
 

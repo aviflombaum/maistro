@@ -145,6 +145,10 @@ EOF
 
 ## ⚙️ Configuration
 
+### Ledger durability
+
+Persistent ledgers use SQLite WAL with a flush on each commit. On macOS the writer also requests a full disk flush. Check `maistro status --json` on the running daemon. Its `sqlite` object reports the library version and source ID, plus `journalMode: "wal"`, `synchronous: 2` (FULL) and, on macOS, `fullfsync: 1`. These settings apply per connection, so opening the file in another SQLite client can show different values.
+
 ### Inbox privacy
 
 The daemon listens on loopback. It checks the host and browser origin for HTTP and WebSocket requests. Local programs without browser headers remain trusted. Keep the port private.

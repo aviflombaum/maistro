@@ -1377,6 +1377,7 @@ async function handleFetch(
           browserClients: browserSockets.size,
           ...counts,
           persisted: store.persisted,
+          sqlite: store.sqliteDiagnostics(),
         });
       }
 
