@@ -9,6 +9,9 @@ import { PaletteStore } from "../src/store.ts";
 import type { DecisionEntry, ScreenRecord, StateBroadcast, WorkspaceSummary } from "../src/types.ts";
 
 const DAEMON_PATH = join(import.meta.dir, "..", "src", "daemon.ts");
+const PKG_VERSION = (
+  JSON.parse(readFileSync(join(import.meta.dir, "..", "package.json"), "utf8")) as { version: string }
+).version;
 
 interface AnsweredMessage {
   type: "answered";
@@ -175,7 +178,7 @@ describe("maistro daemon", () => {
     };
     expect(body).toMatchObject({
       ok: true,
-      version: "1.0.0",
+      version: PKG_VERSION,
       port,
       url: baseHttp,
       browserClients: 0,
@@ -283,7 +286,7 @@ describe("maistro daemon", () => {
   test("browser WebSocket receives state updates, delivers answer, and wakes CLI waiter", async () => {
     const browser = await connectWs(`${baseWs}/ws?role=browser`);
     const initialState = await browser.nextMessage<StateBroadcast>((m) => m.type === "state");
-    expect(initialState.version).toBe("1.0.0");
+    expect(initialState.version).toBe(PKG_VERSION);
     expect(initialState.soundEnabled).toBe(true);
     expect(initialState.screens.length).toBe(2);
     expect(initialState.workspaces.length).toBe(2);

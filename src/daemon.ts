@@ -23,7 +23,7 @@ import {
   type ThreadMessage,
 } from "./types.ts";
 
-export const PALETTE_VERSION = "1.0.0";
+export const PALETTE_VERSION = "1.1.0";
 export const DEFAULT_PORT = getDefaultPort();
 const STARTED_AT = Date.now();
 const ATTACHMENTS_DIR =

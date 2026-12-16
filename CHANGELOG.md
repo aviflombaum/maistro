@@ -4,6 +4,17 @@ All notable changes to **mAIstro** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.0] - 2026-12-16
+
+### Added
+- **Standalone Q&A Confirmation & Opt-Out (`#2`):** Prompt for explicit confirmation (naming Claude or Codex and disclosing shared context) before falling back to a standalone CLI session when the originating agent is unavailable, with `"standaloneQA": false` config support to disable the fallback entirely.
+
+### Security
+- **Loopback Origin & Host Enforcement (`#2`):** Validate `Host`, browser `Origin`, and `Sec-Fetch-Site` on HTTP and WebSocket requests and set `Content-Security-Policy: frame-ancestors 'none'` on the UI to prevent unrelated websites from accessing or framing the local inbox.
+
+### Fixed
+- **Codex `cmux` Dispatch (`#1`):** Dispatch prompts and inline questions to Codex sessions via `cmux paste --submit` (restricting `cmux agent message` hook wake to Claude Code) so idle Codex sessions execute dispatched tasks immediately instead of queuing them undelivered.
+
 ## [1.0.0] - 2026-12-16
 
 ### Added

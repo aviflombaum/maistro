@@ -22,7 +22,7 @@ import { buildOpenUiArgs } from "../src/open-ui.ts";
 import { runDoctor, runSetup } from "../src/setup.ts";
 import { validateSpec } from "../src/validate.ts";
 
-const VERSION = "1.0.0";
+const VERSION = "1.1.0";
 const VALID_STATUSES = new Set<ScreenStatus>([
   "pending",
   "answered",
