@@ -645,9 +645,20 @@ async function installLaunchd(): Promise<void> {
     await Bun.sleep(150);
   }
 
-  const boot = spawnSync("/bin/launchctl", ["bootstrap", domain, LAUNCHD_PLIST], { encoding: "utf8" });
-  if (boot.status !== 0) {
-    throw new Error(`launchctl bootstrap failed: ${(boot.stderr || boot.stdout || "").trim()}`);
+  let bootErr = "";
+  let bootstrapped = false;
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const boot = spawnSync("/bin/launchctl", ["bootstrap", domain, LAUNCHD_PLIST], { encoding: "utf8" });
+    if (boot.status === 0) {
+      bootstrapped = true;
+      break;
+    }
+    bootErr = (boot.stderr || boot.stdout || "").trim();
+    // launchd returns status 5 (EIO) while asynchronous bootout teardown is still completing
+    await Bun.sleep(250);
+  }
+  if (!bootstrapped) {
+    throw new Error(`launchctl bootstrap failed: ${bootErr}`);
   }
   spawnSync("/bin/launchctl", ["enable", target], { stdio: "ignore" });
 
