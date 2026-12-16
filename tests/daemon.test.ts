@@ -1753,6 +1753,6 @@ echo '{}'
   } finally {
     proc.kill();
     await proc.exited;
-    Bun.spawnSync(["/usr/bin/trash", home]);
+    rmSync(home, { recursive: true, force: true });
   }
 });

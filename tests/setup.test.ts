@@ -1,12 +1,12 @@
 import { afterAll, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { installSkill } from "../src/setup.ts";
 
 const home = mkdtempSync(join(tmpdir(), "maistro-test-home-"));
 afterAll(() => {
-  Bun.spawnSync(["/usr/bin/trash", home]);
+  rmSync(home, { recursive: true, force: true });
 });
 
 const env = {

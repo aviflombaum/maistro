@@ -117,6 +117,7 @@ function checkPlatform(): DoctorCheck[] {
 }
 
 function swiftCompiler() {
+  if (process.platform !== "darwin") return null;
   const path = whichBin("swiftc");
   if (!path) return null;
   const probe = Bun.spawnSync([path, "-version"], { stdin: "ignore", timeout: 5000 });
