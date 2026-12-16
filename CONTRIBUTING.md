@@ -6,7 +6,7 @@ mAIstro is an opinionated, local-first orchestration inbox built around a specif
 
 ## Prerequisites
 
-- **macOS 13+** (Ventura or later — required for the native AppKit + `WKWebView` app and `launchd` integration)
+- **macOS 26+** (Tahoe or later — required for the native AppKit + `WKWebView` app and `launchd` integration)
 - **[Ghostty](https://ghostty.org)**, **[Rex](https://www.superlogical.com/rex)**, and/or **[cmux](https://cmux.dev)** (used for Live Agents detection, pane/surface focus, and prompt dispatch)
 - **[Bun](https://bun.sh)** (runtime, bundler, SQLite driver, and test runner)
 

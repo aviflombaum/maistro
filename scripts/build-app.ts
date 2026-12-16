@@ -112,7 +112,7 @@ function buildInfoPlist(): string {
   <key>SUPublicEDKey</key><string>${sparkle}</string>
   <key>SUAllowsAutomaticUpdates</key><false/>` : ""}
   <key>LSMinimumSystemVersion</key>
-  <string>13.0</string>
+  <string>26.0</string>
   <key>NSHighResolutionCapable</key>
   <true/>
   <key>NSAppTransportSecurity</key>
@@ -234,7 +234,7 @@ async function main() {
       "swiftc",
       "-O",
       "-target",
-      "arm64-apple-macosx13.0",
+      "arm64-apple-macosx26.0",
       ...(sparkle ? ["-F", join(DIST_DIR, "sparkle"), "-framework", "Sparkle",
         "-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"] : []),
       "-parse-as-library",

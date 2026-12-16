@@ -515,9 +515,7 @@ final class MaistroAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
         webView.uiDelegate = self
         webView.allowsBackForwardNavigationGestures = true
         webView.setValue(false, forKey: "drawsBackground")
-        if #available(macOS 13.3, *) {
-            webView.isInspectable = true
-        }
+        webView.isInspectable = true
         container.addSubview(webView)
 
         // Dedicated native drag strip across the sidebar's top traffic-light bar

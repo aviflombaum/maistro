@@ -6,7 +6,7 @@
 
 [![CI](https://img.shields.io/github/actions/workflow/status/aviflombaum/maistro/ci.yml?style=flat-square&label=CI)](https://github.com/aviflombaum/maistro/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-4ECDC4?style=flat-square)](LICENSE)
-[![macOS 13+](https://img.shields.io/badge/macOS-13%2B-C74B7A?style=flat-square)](#-prerequisites)
+[![macOS 26+](https://img.shields.io/badge/macOS-26%2B-C74B7A?style=flat-square)](#-prerequisites)
 [![Runtime: Bun](https://img.shields.io/badge/Runtime-Bun-E8A849?style=flat-square)](https://bun.sh)
 [![Built for Ghostty, Rex & cmux](https://img.shields.io/badge/Terminals-Ghostty%20%2B%20Rex%20%2B%20cmux-6366F1?style=flat-square)](https://ghostty.org)
 
@@ -193,9 +193,9 @@ Minimal local config lives at `~/.config/maistro/config.json` (created automatic
 
 ## 📋 Prerequisites
 
-- **Apple silicon Mac running macOS 13+** (Ventura or newer; Xcode Command Line Tools for building `mAIstro.app`)
+- **Apple silicon Mac running macOS 26+** (Tahoe or newer; Xcode Command Line Tools for building `mAIstro.app`)
 - **[Ghostty](https://ghostty.org)** (1.3+ on macOS with AppleScript enabled, default), **[Rex](https://www.superlogical.com/rex)** (with Rex Server running), and/or **[`cmux`](https://cmux.dev)** (for Live Agents sidebar, pane focus, and prompt dispatch)
-- **[Bun](https://bun.sh)** (`>= 1.2`)
+- **[Bun](https://bun.sh)** (`>= 1.4`)
 
 ---
 

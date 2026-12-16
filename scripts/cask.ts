@@ -18,7 +18,7 @@ export function renderCask(sha256: string): string {
 
   auto_updates true
   depends_on arch: :arm64
-  depends_on macos: :ventura
+  depends_on macos: ">= :tahoe"
 
   app "mAIstro.app"
   binary "#{appdir}/mAIstro.app/Contents/MacOS/maistro-cli", target: "maistro"
