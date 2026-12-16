@@ -6,12 +6,14 @@ export interface MaistroConfig {
   userName?: string;
   extraSkillDirs?: string[];
   port?: number;
+  standaloneQA?: boolean;
 }
 
 export interface ResolvedMaistroConfig {
   userName: string;
   extraSkillDirs: string[];
   port: number;
+  standaloneQA: boolean;
 }
 
 export const CONFIG_PATH = join(homedir(), ".config", "maistro", "config.json");
@@ -62,7 +64,7 @@ export function loadConfig(): ResolvedMaistroConfig {
     typeof raw.port === "number" && Number.isFinite(raw.port) && raw.port > 0
       ? Math.trunc(raw.port)
       : 4747;
-  return { userName, extraSkillDirs, port };
+  return { userName, extraSkillDirs, port, standaloneQA: raw.standaloneQA !== false };
 }
 
 export function saveConfig(patch: MaistroConfig): ResolvedMaistroConfig {
