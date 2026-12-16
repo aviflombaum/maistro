@@ -53,8 +53,10 @@ function matchesLiveAgent(
   agent?: LiveAgentSession,
 ): boolean {
   if (s.provenance?.sessionId === sessionId) return true;
-  if (agent?.surfaceId && s.provenance?.cmuxSurfaceId === agent.surfaceId) return true;
-  if (agent?.workspaceId && s.provenance?.cmuxWorkspaceId === agent.workspaceId) return true;
+  const surfaceId = s.provenance?.terminalSurfaceId || s.provenance?.cmuxSurfaceId;
+  const workspaceId = s.provenance?.terminalWorkspaceId || s.provenance?.cmuxWorkspaceId;
+  if (agent?.surfaceId && surfaceId === agent.surfaceId) return true;
+  if (agent?.workspaceId && workspaceId === agent.workspaceId) return true;
   return false;
 }
 
@@ -355,9 +357,10 @@ function App() {
         // If `maistro ask` has an active waiter on a pending screen, it is waiting on the user, not actively coding.
         if (s.status === "pending" && s.hasWaiter === true) continue;
 
+        const screenSurfaceId = s.provenance?.terminalSurfaceId || s.provenance?.cmuxSurfaceId;
         const exactMatch =
           Boolean(ag.sessionId && s.provenance?.sessionId === ag.sessionId) ||
-          Boolean(ag.surfaceId && s.provenance?.cmuxSurfaceId === ag.surfaceId);
+          Boolean(ag.surfaceId && screenSurfaceId === ag.surfaceId);
         if (!exactMatch) continue;
 
         if (!best || (s.updatedAt || s.createdAt) > (best.updatedAt || best.createdAt)) {

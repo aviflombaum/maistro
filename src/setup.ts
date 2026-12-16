@@ -27,6 +27,13 @@ function getCmuxBin(): string | null {
   return whichBin("cmux", ["/Applications/cmux.app/Contents/Resources/bin/cmux"]);
 }
 
+function getGhosttyBin(): string | null {
+  return whichBin("ghostty", [
+    "/Applications/Ghostty.app/Contents/MacOS/ghostty",
+    "/opt/homebrew/bin/ghostty",
+  ]);
+}
+
 function getClaudeBin(): string | null {
   return whichBin("claude", [
     join(homedir(), ".local", "bin", "claude"),
@@ -132,12 +139,18 @@ export async function runDoctor(opts: { port: number; launchdPlist: string; stri
 
   checks.push(...checkPlatform());
 
-  // 3. cmux (prerequisite)
+  // 3. Supported terminal (Ghostty or cmux)
   const cmux = getCmuxBin();
+  const ghostty = getGhosttyBin();
+  const terminals = [ghostty && `Ghostty (${ghostty})`, cmux && `cmux (${cmux})`].filter(Boolean);
   checks.push(
-    cmux
-      ? { name: "cmux", status: "ok", detail: cmux }
-      : { name: "cmux", status: "fail", detail: "Not found — install cmux (https://cmux.dev) and ensure CLI is available" }
+    terminals.length > 0
+      ? { name: "terminal", status: "ok", detail: terminals.join(", ") }
+      : {
+          name: "terminal",
+          status: "warn",
+          detail: "Neither Ghostty nor cmux found — install Ghostty (https://ghostty.org) or cmux (https://cmux.dev) for Live Agents & dispatch",
+        },
   );
 
   // 4. swiftc (for mAIstro.app)
@@ -288,6 +301,9 @@ export async function runSetup(opts: {
 
   const currentCfg = loadConfig();
   const hasCmux = Boolean(getCmuxBin());
+  const hasGhostty = Boolean(getGhosttyBin());
+  const hasTerminal = hasGhostty || hasCmux;
+  const terminalSummary = [hasGhostty && "Ghostty", hasCmux && "cmux"].filter(Boolean).join(" + ") || "none";
   const hasSwiftc = !packaged && process.env.MAISTRO_BROWSER !== "1" && Boolean(swiftCompiler());
   const hasClaude = Boolean(getClaudeBin());
   const hasCodex = Boolean(getCodexBin());
@@ -298,9 +314,11 @@ export async function runSetup(opts: {
   ].filter((name): name is string => Boolean(name));
 
   console.log("\n  mAIstro setup\n");
-  console.log(`  Preflight: macOS ✓  Bun v${Bun.version} ✓  cmux ${hasCmux ? "✓" : "✗ (required)"}  swiftc ${hasSwiftc ? "✓" : "–"}`);
-  if (!hasCmux) {
-    console.log("  Note: cmux was not found. Install cmux (https://cmux.dev) for Live Agents & dispatch.\n");
+  console.log(
+    `  Preflight: macOS ✓  Bun v${Bun.version} ✓  Terminal ${hasTerminal ? `${terminalSummary} ✓` : "none (optional)"}  swiftc ${hasSwiftc ? "✓" : "–"}`,
+  );
+  if (!hasTerminal) {
+    console.log("  Note: Neither Ghostty nor cmux was found. Install Ghostty or cmux for Live Agents & dispatch.\n");
   }
 
   let mode: "omakase" | "configure" = "omakase";
@@ -502,7 +520,7 @@ export async function runSetup(opts: {
                 items: [
                   { label: "Daemon", value: `:${opts.port}`, tone: "green", hint: doDaemon ? "LaunchAgent installed" : "Session daemon" },
                   { label: "Native App", value: findNativeAppPath() ? "Installed" : "Browser", tone: "info" },
-                  { label: "cmux", value: hasCmux ? "Detected" : "Missing", tone: hasCmux ? "green" : "amber" },
+                  { label: "Terminal", value: hasTerminal ? terminalSummary : "None", tone: hasTerminal ? "green" : "amber" },
                 ],
               },
               {

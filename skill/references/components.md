@@ -17,7 +17,7 @@
 }
 ```
 
-- **Provenance fields (`model`, `effort`, `harness`):** Optional top-level spec fields (or pass `--model`, `--effort`, `--harness`, `--session` CLI flags, which take precedence). Merged with auto-detected `cwd`, git repo/branch, and cmux context so every inbox row shows where it came from.
+- **Provenance fields (`model`, `effort`, `harness`):** Optional top-level spec fields (or pass `--model`, `--effort`, `--harness`, `--session` CLI flags, which take precedence). Merged with auto-detected `cwd`, git repo/branch, and Ghostty / cmux terminal context so every inbox row shows where it came from.
 
 ### Shared Block Fields
 

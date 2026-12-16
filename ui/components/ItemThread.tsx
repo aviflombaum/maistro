@@ -33,8 +33,8 @@ export function useItemQuestion(
         "success",
         res.mode === "waiter"
           ? "Sent question to waiting agent — reply will stream in"
-          : res.mode === "cmux"
-            ? `Sent question to live ${res.author || "cmux"} agent — reply will appear in thread`
+          : res.mode === "cmux" || res.mode === "ghostty"
+            ? `Sent question to live ${res.author || (res.mode === "ghostty" ? "Ghostty" : "cmux")} agent — reply will appear in thread`
             : "Original agent offline — streaming answer from standalone read-only agent…",
       );
     } catch (err) {

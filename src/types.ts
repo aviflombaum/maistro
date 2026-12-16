@@ -140,12 +140,19 @@ export interface PaletteSpec {
   [key: string]: unknown;
 }
 
+export type TerminalProvider = "cmux" | "ghostty";
+
 export interface ScreenProvenance {
   cwd?: string;
   harness?: string;
   model?: string;
   effort?: string;
   sessionId?: string;
+  terminal?: TerminalProvider;
+  terminalWorkspaceId?: string;
+  terminalWorkspaceName?: string;
+  terminalTabId?: string;
+  terminalSurfaceId?: string;
   cmuxWorkspaceId?: string;
   cmuxWorkspaceName?: string;
   cmuxTabId?: string;
@@ -270,7 +277,7 @@ export type ItemPriority = "p0" | "p1" | "p2" | "p3";
 
 export interface ItemExecution {
   state: ItemExecState;
-  dispatched?: "waiter" | "cmux" | "queued";
+  dispatched?: "waiter" | "cmux" | "ghostty" | "queued";
   updatedAt: number;
   summary?: string;
 }
@@ -357,6 +364,7 @@ export interface DecisionEntry {
 
 export interface LiveAgentSession {
   sessionId: string;
+  provider?: TerminalProvider;
   agent: string;
   displayName: string;
   lifecycle?: string;
@@ -364,6 +372,7 @@ export interface LiveAgentSession {
   workspaceName: string;
   surfaceId?: string;
   cwd?: string;
+  tty?: string;
   selected?: boolean;
   updatedAt: number;
 }
@@ -394,7 +403,7 @@ export interface DispatchJobRecord {
   targetSessionId?: string;
   targetWorkspaceId?: string;
   targetSurfaceId?: string;
-  dispatchedVia?: "waiter" | "cmux" | "queued";
+  dispatchedVia?: "waiter" | "cmux" | "ghostty" | "queued";
   leaseExpiresAt?: number;
   claimedByPid?: number;
   claimedBySession?: string;

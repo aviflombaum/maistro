@@ -171,7 +171,7 @@ export interface ExecuteScreenPayload {
 
 export interface ExecuteScreenResult {
   ok: boolean;
-  dispatched?: "waiter" | "cmux" | "queued";
+  dispatched?: "waiter" | "cmux" | "ghostty" | "queued";
   awaitingAck?: boolean;
   delivered?: boolean;
   dispatchedCmux?: boolean;
@@ -237,15 +237,20 @@ export async function pruneStale(
   }
 }
 
-export async function focusCmuxTarget(
+export async function focusTerminalTarget(
   workspaceId: string,
-  panelId?: string,
+  surfaceId?: string,
+  provider: "cmux" | "ghostty" = "cmux",
 ): Promise<{ ok: boolean; error?: string }> {
   try {
-    const res = await fetch("/api/cmux/focus", {
+    const res = await fetch("/api/terminal/focus", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ workspaceId, ...(panelId ? { panelId } : {}) }),
+      body: JSON.stringify({
+        provider,
+        workspaceId,
+        ...(surfaceId ? { surfaceId, panelId: surfaceId } : {}),
+      }),
     });
     return (await res.json()) as { ok: boolean; error?: string };
   } catch (err) {
@@ -253,19 +258,23 @@ export async function focusCmuxTarget(
   }
 }
 
-export async function focusCmux(
+export const focusCmuxTarget = focusTerminalTarget;
+
+export async function focusScreenTerminal(
   screenId: string,
-): Promise<{ ok: boolean; error?: string; command?: string }> {
+): Promise<{ ok: boolean; provider?: "cmux" | "ghostty"; error?: string; command?: string }> {
   try {
-    const res = await fetch(`/api/screens/${encodeURIComponent(screenId)}/focus-cmux`, {
+    const res = await fetch(`/api/screens/${encodeURIComponent(screenId)}/focus-terminal`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
     });
-    return (await res.json()) as { ok: boolean; error?: string; command?: string };
+    return (await res.json()) as { ok: boolean; provider?: "cmux" | "ghostty"; error?: string; command?: string };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : "Network error" };
   }
 }
+
+export const focusCmux = focusScreenTerminal;
 
 export async function executeScreen(
   screenId: string,
@@ -429,7 +438,7 @@ export async function requestScreenArtifact(
   itemId?: string,
 ): Promise<{
   ok: boolean;
-  dispatched?: "waiter" | "cmux" | "local" | "copied";
+  dispatched?: "waiter" | "cmux" | "ghostty" | "local" | "copied";
   kind?: "diff" | "diagram";
   author?: string;
   screenId?: string;
@@ -445,7 +454,7 @@ export async function requestScreenArtifact(
     });
     return (await res.json()) as {
       ok: boolean;
-      dispatched?: "waiter" | "cmux" | "local" | "copied";
+      dispatched?: "waiter" | "cmux" | "ghostty" | "local" | "copied";
       kind?: "diff" | "diagram";
       author?: string;
       screenId?: string;
@@ -490,7 +499,7 @@ export async function askItemQuestion(
   },
 ): Promise<{
   ok: boolean;
-  mode?: "waiter" | "cmux" | "standalone";
+  mode?: "waiter" | "cmux" | "ghostty" | "standalone";
   replyId?: string;
   author?: string;
   error?: string;
