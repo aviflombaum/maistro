@@ -5,8 +5,9 @@
  * external-link handoff, and maistro:// deep-link support.
  *
  * Usage:
- *   bun run scripts/build-app.ts            # builds dist/mAIstro.app
- *   bun run scripts/build-app.ts --install  # builds & installs to ~/Applications/mAIstro.app
+ *   bun run scripts/build-app.ts                       # builds dist/mAIstro.app
+ *   bun run scripts/build-app.ts --install             # builds, installs, and relaunches if running
+ *   bun run scripts/build-app.ts --install --no-relaunch
  */
 
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -27,6 +28,41 @@ const INSTALL_DIR = join(homedir(), "Applications");
 const INSTALL_TARGET = join(INSTALL_DIR, `${APP_NAME}.app`);
 
 const shouldInstall = process.argv.includes("--install");
+const skipRelaunch = process.argv.includes("--no-relaunch");
+
+function findRunningAppPids(): number[] {
+  const proc = Bun.spawnSync(["/usr/bin/pgrep", "-f", `${INSTALL_TARGET}/Contents/MacOS/${APP_NAME}`], {
+    stdout: "pipe",
+    stderr: "ignore",
+  });
+  if (proc.exitCode !== 0) return [];
+  return proc.stdout
+    .toString("utf8")
+    .trim()
+    .split(/\s+/)
+    .map((s) => Number(s))
+    .filter((n) => Number.isInteger(n) && n > 0 && n !== process.pid);
+}
+
+async function quitRunningApp(): Promise<void> {
+  Bun.spawnSync(["/usr/bin/osascript", "-e", `tell application id "${BUNDLE_ID}" to quit`], {
+    stdout: "ignore",
+    stderr: "ignore",
+  });
+  for (let i = 0; i < 20; i++) {
+    if (findRunningAppPids().length === 0) return;
+    await Bun.sleep(100);
+  }
+  for (const pid of findRunningAppPids()) {
+    try {
+      process.kill(pid, "SIGTERM");
+    } catch {}
+  }
+  for (let i = 0; i < 10; i++) {
+    if (findRunningAppPids().length === 0) return;
+    await Bun.sleep(100);
+  }
+}
 
 function run(cmd: string[], label: string): void {
   const proc = Bun.spawnSync(cmd, { stdout: "pipe", stderr: "pipe" });
@@ -208,6 +244,12 @@ async function main() {
   console.log(`[build:app] Built ${APP_BUNDLE}`);
 
   if (shouldInstall) {
+    const wasRunning = findRunningAppPids().length > 0;
+    if (wasRunning) {
+      console.log(`[build:app] Quitting running ${APP_NAME}.app before replacing bundle...`);
+      await quitRunningApp();
+    }
+
     mkdirSync(INSTALL_DIR, { recursive: true });
     rmSync(INSTALL_TARGET, { recursive: true, force: true });
     cpSync(APP_BUNDLE, INSTALL_TARGET, { recursive: true });
@@ -218,6 +260,37 @@ async function main() {
       Bun.spawnSync([lsregister, "-f", INSTALL_TARGET], { stdout: "ignore", stderr: "ignore" });
     }
     console.log(`[build:app] Installed to ${INSTALL_TARGET}`);
+
+    if (wasRunning && !skipRelaunch) {
+      let relaunched = false;
+      let lastErr = "";
+      for (let attempt = 0; attempt < 3; attempt++) {
+        if (attempt > 0) await Bun.sleep(300);
+        const openRes = Bun.spawnSync(["/usr/bin/open", "-g", "-a", INSTALL_TARGET], {
+          stdout: "pipe",
+          stderr: "pipe",
+        });
+        if (openRes.exitCode !== 0) {
+          lastErr = openRes.stderr.toString("utf8").trim() || `exit ${openRes.exitCode}`;
+          continue;
+        }
+        for (let i = 0; i < 15; i++) {
+          if (findRunningAppPids().length > 0) {
+            relaunched = true;
+            break;
+          }
+          await Bun.sleep(100);
+        }
+        if (relaunched) break;
+      }
+      if (relaunched) {
+        console.log(`[build:app] Relaunched ${APP_NAME}.app`);
+      } else {
+        console.warn(
+          `[build:app] Warning: failed to relaunch ${APP_NAME}.app${lastErr ? ` (${lastErr})` : ""}`,
+        );
+      }
+    }
   }
 }
 
