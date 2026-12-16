@@ -23,7 +23,7 @@ description: mAIstro — persistent, zero-token WebSocket agent orchestration in
   - Attach/unlink local file or URL anytime: `maistro artifact add <screenId> <absPath> [--title "<label>"] [--block <itemId>]`
   - Attach/unlink PR anytime (separate from artifacts): `maistro pr add <screenId> <prUrl> [--title "<label>"] [--block <itemId>] [--status open|draft|merged|closed]` / `maistro pr remove <screenId> <prIdOrUrl>`
 - **Optional screen priority:** Set `--priority p0|p1|p2|p3` on `ask`/`show`/`update` (or `"priority": "p1"` in the JSON spec). Explicit screen priority takes precedence over item priorities in Inbox sorting.
-- **Zero timeout, zero idle tokens:** `maistro ask` waits over a heartbeat WebSocket until the user submits or triggers execution, then prints `{ screenId, workspace, action?, selectedItems?, starredItems?, decisions, checklists, comments, note }` to stdout and exits `0`. `action` may be `"execute"`, `"execute_selected"`, `"research"`, `"review"`, or `"question"` (when `"question"`, post your answer back into the thread with `maistro reply <screenId> <itemId> --message-id <replyMessageId> "<answer>"`). Harnesses with reactive background-task wakeup (Antigravity, Claude Code `Monitor`) may background `maistro ask`; harnesses without cross-turn background wakeup (**Codex CLI**) must await `maistro ask` inside the active turn (never end the turn leaving `maistro ask` backgrounded) and call `maistro start <screenId>` as soon as execution begins.
+- **Zero timeout, zero idle tokens & durable outbox (`maistro claim`):** `maistro ask` waits over a heartbeat WebSocket until the user submits or triggers execution, then prints `{ screenId, workspace, jobId?, action?, selectedItems?, starredItems?, decisions, checklists, comments, note }` to stdout and exits `0`. Every UI dispatch is durably recorded in SQLite (`dispatch_jobs`) and non-Claude TUI wake-ups send a single-line atomic `maistro claim <jobId>` wake command — whenever woken with `maistro claim <jobId>`, run `maistro claim <jobId>` immediately over the Unix socket to atomically mark items **In Progress** and read the full structured dispatch instructions cleanly on stdout. Harnesses with reactive background-task wakeup (Antigravity, Claude Code `Monitor`) may background `maistro ask`; harnesses without cross-turn background wakeup (**Codex CLI**) must await `maistro ask` inside the active turn (never end the turn leaving `maistro ask` backgrounded) and call `maistro start <screenId>` (or `maistro claim <jobId>`) as soon as execution begins.
 
 ## Opening screens
 
@@ -50,6 +50,10 @@ maistro show [file|-] [--workspace <slug>] [--tag <label>] [--priority p0|p1|p2|
 
 # Validate a JSON spec locally before pushing (exits 0 if valid, 1 with issues JSON)
 maistro validate [file|-]
+
+# Claim & acknowledge a durable dispatch job (woken via 1-line `maistro claim <jobId>`)
+maistro claim <jobId> [--json]
+maistro claim --next [--screen <screenId>] [--workspace <slug>] [--json]
 
 # Report stage start & completion (ALWAYS call start when coding from chat, and review/done when finished!)
 maistro start <screenId> [itemId...] [--note "<summary>"]

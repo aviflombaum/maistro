@@ -10,6 +10,7 @@ import {
   slugifyWorkspace,
   type ArtifactInput,
   type DecisionEntry,
+  type DispatchJobRecord,
   type ItemPriority,
   type PaletteBlock,
   type PrInput,
@@ -20,7 +21,7 @@ import {
   type ScreenUpdatePatch,
   type WorkspaceSummary,
 } from "../src/types.ts";
-import { CONFIG_PATH, getDefaultPort, getStateDir } from "../src/config.ts";
+import { CONFIG_PATH, getDefaultPort, getSocketPath, getStateDir } from "../src/config.ts";
 import { buildOpenUiArgs, findNativeAppPath } from "../src/open-ui.ts";
 import { validateSpec } from "../src/validate.ts";
 
@@ -40,6 +41,7 @@ const VALID_PRIORITIES = new Set<ItemPriority>(["p0", "p1", "p2", "p3"]);
 const PORT = getDefaultPort();
 const BASE_HTTP = `http://127.0.0.1:${PORT}`;
 const BASE_WS = `ws://127.0.0.1:${PORT}`;
+const SOCKET_PATH = getSocketPath();
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const DAEMON_PATH = join(__dirname, "..", "src", "daemon.ts");
@@ -89,6 +91,8 @@ interface ParsedFlags {
   omakase: boolean;
   follow: boolean;
   purge: boolean;
+  next: boolean;
+  screen?: string;
   help: boolean;
 }
 
@@ -122,6 +126,7 @@ function parseCliArgs(argv: string[]): ParsedCli {
     omakase: false,
     follow: false,
     purge: false,
+    next: false,
     help: false,
   };
   const positional: string[] = [];
@@ -196,6 +201,12 @@ function parseCliArgs(argv: string[]): ParsedCli {
       flags.follow = true;
     } else if (arg === "--purge") {
       flags.purge = true;
+    } else if (arg === "--next") {
+      flags.next = true;
+    } else if (arg === "--screen" || arg.startsWith("--screen=")) {
+      const { value, nextIdx } = readValue(arg, i);
+      flags.screen = value;
+      i = nextIdx;
     } else if (arg === "--mark-delivered") {
       flags.markDelivered = true;
     } else if (arg === "--help" || arg === "-h") {
@@ -551,9 +562,17 @@ interface DaemonStatusPayload {
 
 let warnedDaemonVersionMismatch = false;
 
+function fetchDaemonRaw(path: string, init?: RequestInit): Promise<Response> {
+  const url = `${BASE_HTTP}${path}`;
+  if (SOCKET_PATH && existsSync(SOCKET_PATH)) {
+    return fetch(url, { ...(init ?? {}), unix: SOCKET_PATH } as RequestInit).catch(() => fetch(url, init));
+  }
+  return fetch(url, init);
+}
+
 async function getStatus(): Promise<DaemonStatusPayload | null> {
   try {
-    const res = await fetch(`${BASE_HTTP}/api/status`, { signal: AbortSignal.timeout(600) });
+    const res = await fetchDaemonRaw("/api/status", { signal: AbortSignal.timeout(600) });
     if (!res.ok) return null;
     const st = (await res.json()) as DaemonStatusPayload;
     if (st.version && st.version !== VERSION && !warnedDaemonVersionMismatch) {
@@ -569,12 +588,11 @@ async function getStatus(): Promise<DaemonStatusPayload | null> {
 }
 
 async function apiFetch(path: string, init?: RequestInit): Promise<Response> {
-  const url = `${BASE_HTTP}${path}`;
   try {
-    return await fetch(url, init);
+    return await fetchDaemonRaw(path, init);
   } catch {
     await ensureDaemon();
-    return await fetch(url, init);
+    return await fetchDaemonRaw(path, init);
   }
 }
 
@@ -857,6 +875,8 @@ const SUBCOMMANDS = [
   "ask",
   "show",
   "validate",
+  "claim",
+  "jobs",
   "start",
   "review",
   "done",
@@ -943,6 +963,14 @@ Example:
   EOF`);
     return true;
   }
+  if (topic === "claim") {
+    console.log(`maistro claim <jobId> [--json]
+maistro claim --next [--screen <screenId>] [--workspace <slug>] [--json]
+
+Atomically claim & acknowledge a durable dispatch job from the SQLite outbox over the Unix socket,
+transitioning its items to In Progress ("running") and printing the full dispatch prompt to stdout.`);
+    return true;
+  }
   if (topic === "start") {
     console.log(`maistro start <screenId> [itemId...] [--note "<summary>"]
 
@@ -972,6 +1000,10 @@ Commands:
       Push non-blocking visual board and print screen metadata JSON
   maistro validate [file|-]
       Validate a palette JSON spec against the schema (exit 0 if valid, 1 with hints if invalid)
+  maistro claim [<jobId>|--next] [--screen <screenId>] [--workspace <slug>] [--json]
+      Atomically claim & acknowledge a durable dispatch job and print its full prompt cleanly to stdout
+  maistro jobs [--screen <screenId>] [--workspace <slug>] [--status queued|leased|poked|running|completed] [--json]
+      List durable dispatch outbox jobs recorded in SQLite
   maistro start <screenId> [itemId...] [--note "<summary>"]
       Mark dispatched or chat-approved item(s) as In Progress ("running")
   maistro review <screenId> [itemId...] [--note "<summary>"] [--artifact <path>...] [--pr <url>...]
@@ -1564,6 +1596,96 @@ async function main() {
     });
     if (!res.ok) throw await apiError(res, `Reply on ${screenId}`);
     console.log(JSON.stringify(await res.json()));
+    return;
+  }
+
+  if (cmd === "claim") {
+    const jobId = positional[0];
+    const ctx = detectContext(undefined, flags);
+    if (!jobId && !flags.next) {
+      throw new Error(
+        "Usage: maistro claim <jobId> [--json]\n       maistro claim --next [--screen <screenId>] [--workspace <slug>] [--json]",
+      );
+    }
+
+    let job: DispatchJobRecord | null = null;
+    if (jobId) {
+      const res = await apiFetch(`/api/jobs/${encodeURIComponent(jobId)}/claim`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          pid: process.ppid || process.pid,
+          sessionId: ctx.provenance.sessionId,
+        }),
+      });
+      if (!res.ok) throw await apiError(res, `Claim job ${jobId}`);
+      const data = (await res.json()) as { job: DispatchJobRecord };
+      job = data.job;
+    } else {
+      const res = await apiFetch("/api/jobs/claim-next", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          ...(flags.screen ? { screenId: flags.screen } : {}),
+          ...(flags.workspace ? { workspace: slugifyWorkspace(flags.workspace) } : {}),
+          ...(!flags.screen && !flags.workspace && ctx.provenance.cmuxSurfaceId
+            ? { surfaceId: ctx.provenance.cmuxSurfaceId }
+            : {}),
+          ...(!flags.screen && !flags.workspace && ctx.provenance.sessionId
+            ? { sessionId: ctx.provenance.sessionId }
+            : {}),
+          pid: process.ppid || process.pid,
+        }),
+      });
+      if (!res.ok) throw await apiError(res, "Claim next job");
+      const data = (await res.json()) as { job: DispatchJobRecord | null };
+      job = data.job;
+    }
+
+    if (!job) {
+      if (flags.json) {
+        console.log(JSON.stringify({ ok: true, job: null }));
+      } else {
+        console.log("No queued mAIstro dispatch jobs.");
+      }
+      return;
+    }
+
+    if (flags.json) {
+      console.log(JSON.stringify({ ok: true, job }));
+    } else {
+      process.stdout.write(job.prompt.endsWith("\n") ? job.prompt : `${job.prompt}\n`);
+    }
+    return;
+  }
+
+  if (cmd === "jobs") {
+    const params = new URLSearchParams();
+    if (flags.screen || positional[0]) params.set("screenId", (flags.screen || positional[0])!);
+    if (flags.workspace) params.set("workspace", slugifyWorkspace(flags.workspace));
+    if (flags.status) params.set("status", flags.status);
+    if (flags.limit) params.set("limit", String(flags.limit));
+    const qs = params.toString();
+    const res = await apiFetch(`/api/jobs${qs ? `?${qs}` : ""}`);
+    if (!res.ok) throw await apiError(res, "List dispatch jobs");
+    const data = (await res.json()) as { jobs: DispatchJobRecord[] };
+    const list = data.jobs ?? [];
+    if (flags.json) {
+      console.log(JSON.stringify(list));
+      return;
+    }
+    printTable(
+      ["JOB ID", "SCREEN", "KIND", "STATUS", "VIA", "ATTEMPTS", "AGE"],
+      list.map((j) => [
+        j.id,
+        j.screenId,
+        j.kind,
+        j.status,
+        j.dispatchedVia || "-",
+        String(j.attempts),
+        formatRelativeTime(j.createdAt),
+      ]),
+    );
     return;
   }
 

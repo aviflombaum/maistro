@@ -97,11 +97,35 @@ LINKED_BIN="$(command -v maistro || echo "$BUN_INSTALL/bin/maistro")"
 ok "CLI linked ($LINKED_BIN) and UI built"
 
 # 7. Run interactive setup (Omakase or Configure)
+# Avoid passing `</dev/tty` into Bun (`node:readline` over redirected `/dev/tty` hits a Bun kqueue EINVAL stall on macOS after ~350ms).
 info "Launching maistro setup..."
-if [[ -r /dev/tty ]]; then
-  maistro setup </dev/tty
-else
-  maistro setup
+SETUP_ARGS=()
+if [[ ! -t 0 ]]; then
+  if [[ -r /dev/tty ]]; then
+    printf "\n  Choose setup style:\n"
+    printf "    1) Omakase (Recommended) — Daemon + mAIstro.app + skills + welcome screen\n"
+    printf "    2) Configure             — Run 'maistro setup' interactively right after install\n\n"
+    printf "  Style (1 or 2) [1]: "
+    read -r style_choice </dev/tty || style_choice="1"
+    if [[ "${style_choice:-1}" == "2" ]]; then
+      printf "\n  Run ${CYAN}maistro setup${RESET} directly in your terminal to customize each option.\n"
+      SETUP_ARGS=("--skip")
+    else
+      SETUP_ARGS=("--omakase")
+      printf "  Add opt-in mAIstro routing snippet to global agent instructions (~/.claude, ~/.codex, ~/.gemini)? (Y/n): "
+      read -r route_choice </dev/tty || route_choice="y"
+      case "${route_choice:-y}" in
+        [Nn]*) SETUP_ARGS+=("--no-prompt-routing") ;;
+        *) SETUP_ARGS+=("--prompt-routing") ;;
+      esac
+    fi
+  else
+    SETUP_ARGS=("--omakase" "--no-open")
+  fi
+fi
+
+if [[ "${SETUP_ARGS[0]:-}" != "--skip" ]]; then
+  "$LINKED_BIN" setup "${SETUP_ARGS[@]}"
 fi
 
 LINKED_DIR="$(dirname "$LINKED_BIN")"

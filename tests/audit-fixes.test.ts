@@ -643,4 +643,180 @@ process.exit(0);
       } catch {}
     }
   });
+
+  test("durable SQLite dispatch_jobs outbox binds 0600 Unix socket, supports maistro claim, and survives daemon restart", async () => {
+    const tmpDir = mkdtempSync(join(tmpdir(), "maistro-outbox-uds-"));
+    const sockPath = join(tmpDir, "m.sock");
+    const logPath = join(tmpDir, "cmux-outbox.jsonl");
+    const fakeCmuxPath = join(tmpDir, "cmux");
+    writeFileSync(
+      fakeCmuxPath,
+      `#!/usr/bin/env bun
+import { appendFileSync, readFileSync } from "node:fs";
+const args = process.argv.slice(2);
+if (args[0] === "tree" || args[0] === "sessions") {
+  console.log("{}");
+  process.exit(0);
+}
+if (args[0] === "events") {
+  process.exit(0);
+}
+const stdin = args.includes("-") ? readFileSync(0, "utf8") : "";
+appendFileSync(${JSON.stringify(logPath)}, JSON.stringify({ args, stdin }) + "\\n");
+process.exit(0);
+`,
+      "utf8",
+    );
+    chmodSync(fakeCmuxPath, 0o755);
+
+    const port = await getFreePort();
+    const daemonEnv = {
+      ...process.env,
+      MAISTRO_PORT: String(port),
+      MAISTRO_DISABLE_POLL: "1",
+      MAISTRO_NO_OPEN: "1",
+      MAISTRO_WAITER_ACK_MS: "180",
+      MAISTRO_STATE_DIR: tmpDir,
+      MAISTRO_SOCKET: sockPath,
+      PATH: `${tmpDir}:${process.env.PATH ?? ""}`,
+    };
+
+    let proc = Bun.spawn([process.execPath, DAEMON_PATH], {
+      stdio: ["ignore", "pipe", "pipe"],
+      env: daemonEnv,
+    });
+
+    try {
+      const base = `http://127.0.0.1:${port}`;
+      for (let i = 0; i < 40; i++) {
+        try {
+          const r = await fetch(`${base}/api/status`, { unix: sockPath } as RequestInit);
+          if (r.ok) break;
+        } catch {
+          await Bun.sleep(50);
+        }
+      }
+
+      // 1. Verify Unix Domain Socket responds directly & reports socketPath
+      const udsStatusRes = await fetch(`${base}/api/status`, { unix: sockPath } as RequestInit);
+      expect(udsStatusRes.status).toBe(200);
+      const udsStatus = (await udsStatusRes.json()) as { ok: boolean; socketPath?: string };
+      expect(udsStatus.ok).toBe(true);
+      expect(udsStatus.socketPath).toBe(sockPath);
+
+      // 2. Enqueue a waiter-leased dispatch job, kill daemon BEFORE lease expires, restart daemon,
+      //    and verify the new daemon recovers the expired SQLite lease and fires the 1-line cmux claim poke!
+      const createRes = await fetch(`${base}/api/screens`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          workspace: "outbox-ws",
+          mode: "ask",
+          silent: true,
+          provenance: {
+            harness: "antigravity",
+            cmuxWorkspaceId: "WS-OUTBOX",
+            cmuxSurfaceId: "SURF-OUTBOX",
+          },
+          spec: {
+            title: "Restart-resilient outbox",
+            blocks: [{ kind: "task", id: "durable-task", title: "Survive daemon restart" }],
+          },
+        }),
+      });
+      const created = (await createRes.json()) as { id: string };
+
+      const waiter = new WebSocket(
+        `ws://127.0.0.1:${port}/ws?role=cli&screenId=${encodeURIComponent(created.id)}`,
+      );
+      await new Promise<void>((res, rej) => {
+        waiter.onopen = () => res();
+        waiter.onerror = () => rej(new Error("ws failed"));
+      });
+
+      const execRes = await fetch(`${base}/api/screens/${created.id}/execute`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "execute_selected",
+          selectedItems: ["durable-task"],
+          note: "Multi-line\nnote with `backticks` & $VARS that must NEVER enter PTY paste",
+        }),
+      });
+      const execBody = (await execRes.json()) as { ok: boolean; jobId: string; dispatched: string };
+      expect(execBody.ok).toBe(true);
+      expect(execBody.dispatched).toBe("waiter");
+      expect(execBody.jobId.startsWith("job_")).toBe(true);
+      waiter.close();
+
+      // Kill daemon immediately before the 180ms lease expires (simulating Sparkle/upgrade restart)
+      proc.kill();
+      await proc.exited;
+      await Bun.sleep(220);
+
+      // Restart daemon against the same SQLite DB
+      proc = Bun.spawn([process.execPath, DAEMON_PATH], {
+        stdio: ["ignore", "pipe", "pipe"],
+        env: daemonEnv,
+      });
+      for (let i = 0; i < 40; i++) {
+        try {
+          const r = await fetch(`${base}/api/status`, { signal: AbortSignal.timeout(300) });
+          if (r.ok) break;
+        } catch {
+          await Bun.sleep(50);
+        }
+      }
+
+      // Wait for boot lease sweep to wake cmux with the 1-line `maistro claim <jobId>` poke
+      let pokedLine = "";
+      for (let i = 0; i < 30; i++) {
+        try {
+          pokedLine = readFileSync(logPath, "utf8").trim();
+          if (pokedLine) break;
+        } catch {}
+        await Bun.sleep(40);
+      }
+      expect(pokedLine).not.toBe("");
+      const parsedCall = JSON.parse(pokedLine) as { args: string[]; stdin: string };
+      expect(parsedCall.stdin).not.toContain("\n");
+      expect(parsedCall.stdin).not.toContain("$VARS");
+      expect(parsedCall.stdin).toContain(`maistro claim ${execBody.jobId}`);
+
+      // 3. Run `maistro claim <jobId>` CLI over UDS and verify full multi-line prompt prints cleanly to stdout
+      const claimCli = Bun.spawnSync([process.execPath, CLI_PATH, "claim", execBody.jobId], {
+        env: daemonEnv,
+        stdout: "pipe",
+        stderr: "pipe",
+        timeout: 4000,
+      });
+      expect(claimCli.exitCode).toBe(0);
+      const claimedStdout = claimCli.stdout.toString("utf8");
+      expect(claimedStdout).toContain("Survive daemon restart (durable-task)");
+      expect(claimedStdout).toContain("Multi-line\nnote with `backticks` & $VARS");
+
+      const jobCheck = (await (await fetch(`${base}/api/jobs/${execBody.jobId}`)).json()) as {
+        job: { status: string; claimedByPid?: number };
+      };
+      expect(jobCheck.job.status).toBe("running");
+      expect(typeof jobCheck.job.claimedByPid).toBe("number");
+    } finally {
+      proc.kill();
+      try {
+        rmSync(tmpDir, { recursive: true, force: true });
+      } catch {}
+    }
+  });
+
+  test("install.sh syntax passes bash -n and avoids piping /dev/tty into Bun setup", () => {
+    const installScript = join(ROOT, "scripts", "install.sh");
+    const syntax = Bun.spawnSync(["/bin/bash", "-n", installScript], {
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    expect(syntax.exitCode).toBe(0);
+    const src = readFileSync(installScript, "utf8");
+    expect(src).not.toContain("maistro setup </dev/tty");
+    expect(src).toContain('"$LINKED_BIN" setup "${SETUP_ARGS[@]}"');
+  });
 });

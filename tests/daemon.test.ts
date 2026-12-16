@@ -1649,9 +1649,10 @@ process.exit(0);
         body: JSON.stringify({ action: "execute_selected", selectedItems: ["t1"] }),
       });
       expect(codexExec.status).toBe(200);
-      const codexExecBody = (await codexExec.json()) as { ok: boolean; dispatched: string };
+      const codexExecBody = (await codexExec.json()) as { ok: boolean; jobId?: string; dispatched: string };
       expect(codexExecBody.ok).toBe(true);
       expect(codexExecBody.dispatched).toBe("cmux");
+      expect(typeof codexExecBody.jobId).toBe("string");
 
       const claudeCreate = await fetch(`${url}/api/screens`, {
         method: "POST",
@@ -1678,7 +1679,7 @@ process.exit(0);
         body: JSON.stringify({ action: "execute_selected", selectedItems: ["t2"] }),
       });
       expect(claudeExec.status).toBe(200);
-      const claudeExecBody = (await claudeExec.json()) as { ok: boolean; dispatched: string };
+      const claudeExecBody = (await claudeExec.json()) as { ok: boolean; jobId?: string; dispatched: string };
       expect(claudeExecBody.ok).toBe(true);
       expect(claudeExecBody.dispatched).toBe("cmux");
 
@@ -1697,8 +1698,22 @@ process.exit(0);
         "--submit",
         "-",
       ]);
-      expect(calls[0]!.stdin).toContain("Codex dispatch test");
-      expect(calls[0]!.stdin).toContain(`maistro done ${codexScreen.id} t1`);
+      // PTY paste sends a single-line atomic `maistro claim <jobId>` wake command (no multi-line markdown!)
+      expect(calls[0]!.stdin).not.toContain("\n");
+      expect(calls[0]!.stdin).toContain(`maistro claim ${codexExecBody.jobId}`);
+
+      // Claiming the job returns the full multi-line execution instructions cleanly over HTTP/UDS
+      const claimRes = await fetch(`${url}/api/jobs/${codexExecBody.jobId}/claim`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ pid: process.pid }),
+      });
+      expect(claimRes.status).toBe(200);
+      const claimedBody = (await claimRes.json()) as { ok: boolean; job: { status: string; prompt: string } };
+      expect(claimedBody.ok).toBe(true);
+      expect(claimedBody.job.status).toBe("running");
+      expect(claimedBody.job.prompt).toContain("Codex dispatch test");
+      expect(claimedBody.job.prompt).toContain(`maistro done ${codexScreen.id} t1`);
 
       expect(calls[1]!.args.slice(0, 6)).toEqual([
         "agent",

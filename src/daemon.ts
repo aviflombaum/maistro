@@ -1,10 +1,10 @@
 #!/usr/bin/env bun
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, watch, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, watch, writeFileSync } from "node:fs";
 import { lstat, readdir, readFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
-import { basename, join, resolve, sep } from "node:path";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import type { ServerWebSocket } from "bun";
-import { getDefaultPort, getStateDir, loadConfig } from "./config.ts";
+import { getDefaultPort, getSocketPath, getStateDir, loadConfig } from "./config.ts";
 import { buildOpenUiArgs, resolveNotificationOpenUrl } from "./open-ui.ts";
 import { PaletteStore } from "./store.ts";
 import { withReply, type ReplyUpdate } from "./replies.ts";
@@ -13,6 +13,7 @@ import {
   slugifyWorkspace,
   type ArtifactInput,
   type AttachmentRef,
+  type DispatchJobRecord,
   type ItemPriority,
   type LiveAgentSession,
   type PaletteBlock,
@@ -90,7 +91,18 @@ function supportsCmuxHookWake(harness?: string | null): boolean {
   return (harness || "").trim().toLowerCase() === "claude";
 }
 
-function dispatchToCmux(
+interface CmuxDispatchResult {
+  exitCode: number;
+  stdout: string;
+  stderr: string;
+}
+
+function buildOneLineClaimPoke(jobId: string, screenId: string, kind: "execute" | "question" | "artifact"): string {
+  const label = kind === "question" ? "question" : kind === "artifact" ? "artifact request" : "dispatch";
+  return `mAIstro ${label} [${screenId}]: run \`maistro claim ${jobId}\` now and follow its output.`;
+}
+
+async function dispatchToCmux(
   cmuxBin: string,
   opts: {
     harness?: string | null;
@@ -100,26 +112,52 @@ function dispatchToCmux(
     prompt: string;
     force?: boolean;
   },
-): ReturnType<typeof Bun.spawnSync> {
+): Promise<CmuxDispatchResult> {
   const cmuxEnv = { ...process.env, CMUX_QUIET: "1" };
-  if (supportsCmuxHookWake(opts.harness)) {
-    return Bun.spawnSync(
-      [cmuxBin, "agent", "message", opts.target, "--from", "maistro", "--", opts.prompt],
-      { timeout: 5000, stdout: "pipe", stderr: "pipe", env: cmuxEnv },
-    );
+  const args = supportsCmuxHookWake(opts.harness)
+    ? [cmuxBin, "agent", "message", opts.target, "--from", "maistro", "--", opts.prompt]
+    : [
+        cmuxBin,
+        "paste",
+        ...(opts.workspaceId ? ["--workspace", opts.workspaceId] : []),
+        ...(opts.surfaceId ? ["--surface", opts.surfaceId] : []),
+        ...(opts.force ? ["--force"] : []),
+        "--submit",
+        "-",
+      ];
+
+  try {
+    const useStdin = !supportsCmuxHookWake(opts.harness);
+    const proc = Bun.spawn(args, {
+      stdin: useStdin ? "pipe" : "ignore",
+      stdout: "pipe",
+      stderr: "pipe",
+      env: cmuxEnv,
+    });
+    if (useStdin && proc.stdin) {
+      proc.stdin.write(new TextEncoder().encode(opts.prompt));
+      proc.stdin.end();
+    }
+    const timer = setTimeout(() => {
+      try {
+        proc.kill();
+      } catch {}
+    }, 5000);
+    timer.unref?.();
+    const [stdout, stderr, exitCode] = await Promise.all([
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+      proc.exited,
+    ]);
+    clearTimeout(timer);
+    return { exitCode, stdout, stderr };
+  } catch (err) {
+    return {
+      exitCode: 1,
+      stdout: "",
+      stderr: err instanceof Error ? err.message : String(err),
+    };
   }
-  const pasteArgs = [cmuxBin, "paste"];
-  if (opts.workspaceId) pasteArgs.push("--workspace", opts.workspaceId);
-  if (opts.surfaceId) pasteArgs.push("--surface", opts.surfaceId);
-  if (opts.force) pasteArgs.push("--force");
-  pasteArgs.push("--submit", "-");
-  return Bun.spawnSync(pasteArgs, {
-    timeout: 5000,
-    stdin: new TextEncoder().encode(opts.prompt),
-    stdout: "pipe",
-    stderr: "pipe",
-    env: cmuxEnv,
-  });
 }
 
 function describeCmuxFailure(rawErr: string): { summary: string; warning: string } {
@@ -413,6 +451,9 @@ function findMatchingLiveAgent(
 }
 
 function cancelPendingWaiterAck(screenId: string, promoteToRunning = false): boolean {
+  if (promoteToRunning) {
+    store.ackActiveJobsForScreen(screenId, "running");
+  }
   const pending = pendingWaiterAcks.get(screenId);
   if (!pending) return false;
   clearTimeout(pending.timer);
@@ -435,7 +476,6 @@ function cancelPendingWaiterAck(screenId: string, promoteToRunning = false): boo
 }
 
 function reconcileWaiterAcksWithLiveAgents(agents: LiveAgentSession[]): boolean {
-  if (pendingWaiterAcks.size === 0) return false;
   let promotedAny = false;
   for (const screenId of Array.from(pendingWaiterAcks.keys())) {
     const screen = store.getScreen(screenId);
@@ -448,6 +488,21 @@ function reconcileWaiterAcksWithLiveAgents(agents: LiveAgentSession[]): boolean 
       if (cancelPendingWaiterAck(screenId, true)) {
         promotedAny = true;
       }
+    }
+  }
+
+  // Also reconcile durable SQLite leased jobs that survived a daemon restart
+  const leasedJobs = store.listDispatchJobs({ statuses: ["leased"], limit: 50 });
+  for (const job of leasedJobs) {
+    const screen = store.getScreen(job.screenId);
+    if (!screen || isTerminalForWaiter(screen)) {
+      store.cancelJobsForScreen(job.screenId);
+      continue;
+    }
+    const match = findMatchingLiveAgent(screen, agents);
+    if (match?.lifecycle === "running") {
+      store.claimDispatchJob(job.id, { sessionId: match.sessionId });
+      promotedAny = true;
     }
   }
   return promotedAny;
@@ -500,7 +555,149 @@ function closeWaitersForScreen(screenId: string, reasonStatus: string): void {
 function closeWaitersIfTerminal(screen: ScreenRecord | null | undefined): void {
   if (!screen || !isTerminalForWaiter(screen)) return;
   cancelPendingWaiterAck(screen.id, false);
+  store.cancelJobsForScreen(screen.id);
   closeWaitersForScreen(screen.id, screen.archivedAt ? "archived" : screen.status);
+}
+
+async function wakeJobViaCmux(
+  job: DispatchJobRecord,
+  opts: { forcePaste?: boolean } = {},
+): Promise<{ dispatched: "cmux" | "queued"; target?: string; warning?: string }> {
+  const screen = store.getScreen(job.screenId);
+  if (!screen || isTerminalForWaiter(screen)) {
+    store.updateDispatchJob(job.id, { status: "cancelled", leaseExpiresAt: null });
+    return { dispatched: "queued" };
+  }
+
+  const cmuxSurfaceId = job.targetSurfaceId || screen.provenance?.cmuxSurfaceId?.trim();
+  const cmuxWorkspaceId = job.targetWorkspaceId || screen.provenance?.cmuxWorkspaceId?.trim();
+  const cmuxTarget = cmuxSurfaceId || cmuxWorkspaceId;
+  const cmuxBin = getCmuxBin();
+  if (!cmuxTarget || !cmuxBin) {
+    store.updateDispatchJob(job.id, {
+      status: "queued",
+      dispatchedVia: "queued",
+      leaseExpiresAt: null,
+    });
+    return { dispatched: "queued" };
+  }
+
+  let effectiveHarness = job.targetHarness || screen.provenance?.harness || "";
+  if (!supportsCmuxHookWake(effectiveHarness) && cmuxSurfaceId) {
+    const liveAgents = await pollCmuxLiveAgents();
+    const liveOnSurface = liveAgents.find((a) => a.surfaceId === cmuxSurfaceId);
+    if (liveOnSurface) {
+      effectiveHarness = liveOnSurface.agent || effectiveHarness;
+    } else if (cachedCmuxTerminalSurfaceIds.has(cmuxSurfaceId)) {
+      const shellSummary = "Agent is no longer running in that cmux pane";
+      store.updateDispatchJob(job.id, {
+        status: "queued",
+        dispatchedVia: "queued",
+        leaseExpiresAt: null,
+        incrementAttempts: true,
+        lastError: shellSummary,
+      });
+      if (job.itemIds.length > 0 && job.kind === "execute") {
+        const now = Date.now();
+        const itemStates: Record<string, { state: "queued"; dispatched: "queued"; updatedAt: number; summary: string }> = {};
+        for (const itemId of job.itemIds) {
+          itemStates[itemId] = { state: "queued", dispatched: "queued", updatedAt: now, summary: shellSummary };
+        }
+        store.updateScreen(job.screenId, { itemStates });
+      }
+      return {
+        dispatched: "queued",
+        target: cmuxTarget,
+        warning: `${shellSummary} — queued & copied prompt instead of pasting into shell.`,
+      };
+    }
+  }
+
+  // Claude's non-PTY hook inbox safely accepts the full structured prompt directly;
+  // PTY-pasted harnesses (Codex, Antigravity) get a 1-line atomic `maistro claim <jobId>` wake poke
+  // (zero multi-line bracketed-paste / shell-newline / quote hazards!).
+  const wakePayload = supportsCmuxHookWake(effectiveHarness)
+    ? `${job.prompt}\n\n(Job ID: ${job.id} — or run \`maistro claim ${job.id}\` to inspect)`
+    : buildOneLineClaimPoke(job.id, job.screenId, job.kind);
+
+  const res = await dispatchToCmux(cmuxBin, {
+    harness: effectiveHarness,
+    target: cmuxTarget,
+    workspaceId: cmuxWorkspaceId,
+    surfaceId: cmuxSurfaceId,
+    prompt: wakePayload,
+    force: Boolean(opts.forcePaste),
+  });
+
+  if (res.exitCode === 0) {
+    store.updateDispatchJob(job.id, {
+      status: supportsCmuxHookWake(effectiveHarness) ? "running" : "poked",
+      dispatchedVia: "cmux",
+      leaseExpiresAt: null,
+      incrementAttempts: true,
+      lastError: null,
+    });
+    if (job.itemIds.length > 0 && job.kind === "execute") {
+      const now = Date.now();
+      const itemStates: Record<string, { state: "running"; dispatched: "cmux"; updatedAt: number }> = {};
+      for (const itemId of job.itemIds) {
+        itemStates[itemId] = { state: "running", dispatched: "cmux", updatedAt: now };
+      }
+      store.updateScreen(job.screenId, { itemStates });
+    }
+    return { dispatched: "cmux", target: cmuxTarget };
+  }
+
+  const rawErr = res.stderr.trim() || `cmux dispatch exited with ${res.exitCode}`;
+  const { summary, warning } = describeCmuxFailure(rawErr);
+  store.updateDispatchJob(job.id, {
+    status: "queued",
+    dispatchedVia: "queued",
+    leaseExpiresAt: null,
+    incrementAttempts: true,
+    lastError: summary,
+  });
+  if (job.itemIds.length > 0 && job.kind === "execute") {
+    const now = Date.now();
+    const itemStates: Record<string, { state: "queued"; dispatched: "queued"; updatedAt: number; summary: string }> = {};
+    for (const itemId of job.itemIds) {
+      itemStates[itemId] = { state: "queued", dispatched: "queued", updatedAt: now, summary };
+    }
+    store.updateScreen(job.screenId, { itemStates });
+  }
+  return { dispatched: "queued", target: cmuxTarget, warning };
+}
+
+let sweepingExpiredJobs = false;
+async function sweepExpiredDispatchLeases(): Promise<void> {
+  if (sweepingExpiredJobs) return;
+  const expired = store.listExpiredLeasedJobs(Date.now());
+  if (expired.length === 0) return;
+  sweepingExpiredJobs = true;
+  try {
+    let changed = false;
+    const liveAgents = await pollCmuxLiveAgents();
+    for (const job of expired) {
+      const screen = store.getScreen(job.screenId);
+      if (!screen || isTerminalForWaiter(screen)) {
+        store.updateDispatchJob(job.id, { status: "cancelled", leaseExpiresAt: null });
+        changed = true;
+        continue;
+      }
+      cancelPendingWaiterAck(job.screenId, false);
+      const match = findMatchingLiveAgent(screen, liveAgents);
+      if (match?.lifecycle === "running") {
+        store.claimDispatchJob(job.id, { sessionId: match.sessionId });
+        changed = true;
+        continue;
+      }
+      await wakeJobViaCmux(job, { forcePaste: false });
+      changed = true;
+    }
+    if (changed) broadcastState();
+  } finally {
+    sweepingExpiredJobs = false;
+  }
 }
 
 function mergeProvenance(
@@ -905,8 +1102,56 @@ async function refreshLiveAgentsAndBroadcast() {
   }
 }
 
+let cmuxEventsProc: ReturnType<typeof Bun.spawn> | null = null;
+
+function startCmuxEventStream(): void {
+  const cmuxBin = getCmuxBin();
+  if (!cmuxBin || cmuxEventsProc) return;
+  try {
+    const proc = Bun.spawn([cmuxBin, "events", "--reconnect", "--no-ack", "--no-heartbeat"], {
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "ignore",
+      env: { ...process.env, CMUX_QUIET: "1" },
+    });
+    cmuxEventsProc = proc;
+    proc.unref?.();
+    let debounce: ReturnType<typeof setTimeout> | null = null;
+    void (async () => {
+      try {
+        if (!proc.stdout || typeof proc.stdout === "number") return;
+        const reader = proc.stdout.getReader();
+        const decoder = new TextDecoder();
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          const chunk = decoder.decode(value, { stream: true });
+          if (!chunk.trim()) continue;
+          if (browserSockets.size === 0 && pendingWaiterAcks.size === 0) continue;
+          if (debounce) clearTimeout(debounce);
+          debounce = setTimeout(() => {
+            debounce = null;
+            void refreshLiveAgentsAndBroadcast();
+          }, 180);
+        }
+      } catch {}
+      cmuxEventsProc = null;
+    })();
+  } catch {
+    cmuxEventsProc = null;
+  }
+}
+
+// Always sweep durable SQLite leased jobs on boot & periodically so restarts never drop dispatches
+void sweepExpiredDispatchLeases();
+const leaseSweepTimer = setInterval(() => {
+  void sweepExpiredDispatchLeases();
+}, Math.min(2_000, Math.max(120, Math.floor(WAITER_ACK_TIMEOUT_MS / 2))));
+leaseSweepTimer.unref?.();
+
 if (process.env.MAISTRO_DISABLE_POLL !== "1") {
   void refreshLiveAgentsAndBroadcast();
+  startCmuxEventStream();
 
   // React immediately when cmux agent hook session files update
   const cmuxTermDir = join(homedir(), ".cmuxterm");
@@ -914,7 +1159,7 @@ if (process.env.MAISTRO_DISABLE_POLL !== "1") {
   try {
     if (existsSync(cmuxTermDir)) {
       const cmuxWatcher = watch(cmuxTermDir, (_event, filename) => {
-        if (browserSockets.size === 0) return;
+        if (browserSockets.size === 0 && pendingWaiterAcks.size === 0) return;
         if (typeof filename === "string" && !filename.endsWith("-hook-sessions.json")) return;
         if (cmuxWatchDebounce) clearTimeout(cmuxWatchDebounce);
         cmuxWatchDebounce = setTimeout(() => {
@@ -926,11 +1171,11 @@ if (process.env.MAISTRO_DISABLE_POLL !== "1") {
     }
   } catch {}
 
-  // Fallback poll for workspace renames / selection changes / closed workspaces
+  // Low-frequency fallback poll (15s when event stream is live, 3s if unavailable)
   const cmuxTimer = setInterval(() => {
     if (browserSockets.size === 0) return;
     refreshLiveAgentsAndBroadcast();
-  }, 3_000);
+  }, cmuxEventsProc ? 15_000 : 3_000);
   cmuxTimer.unref?.();
 }
 
@@ -1062,14 +1307,24 @@ function parseLimitParam(raw: string | null): number | undefined {
 const SKILLS_CACHE_TTL_MS = 20_000;
 let cachedSkillsIndex: { key: string; expiresAt: number; items: Array<{ name: string; description: string; source: string }> } | null = null;
 
+const SOCKET_PATH = getSocketPath();
 let server: ReturnType<typeof Bun.serve<WsData>>;
-try {
-  server = Bun.serve<WsData>({
-    hostname: "127.0.0.1",
-    port: DEFAULT_PORT,
-    async fetch(req, srv) {
-      // Browser actions and WebSocket upgrades must come from this exact UI.
-      // Local Bun clients omit both Origin and Fetch Metadata.
+let unixServer: ReturnType<typeof Bun.serve<WsData>> | null = null;
+
+function cleanupUnixSocket(): void {
+  if (!SOCKET_PATH) return;
+  try {
+    if (existsSync(SOCKET_PATH)) unlinkSync(SOCKET_PATH);
+  } catch {}
+}
+
+async function handleFetch(
+  req: Request,
+  srv: ReturnType<typeof Bun.serve<WsData>>,
+  isUnixSocket: boolean,
+): Promise<Response | undefined> {
+      // Browser actions and WebSocket upgrades over TCP must come from this exact UI.
+      // Unix Domain Socket clients are kernel-restricted to the local user via 0600 permissions.
       const url = new URL(req.url);
       const { pathname } = url;
       const protectedRoute = pathname === "/ws" || pathname.startsWith("/api/");
@@ -1077,9 +1332,10 @@ try {
       const origin = req.headers.get("origin");
       const site = req.headers.get("sec-fetch-site");
       if (
-        (host !== `127.0.0.1:${srv.port}` && host !== `localhost:${srv.port}`) ||
-        (origin !== null && origin !== `http://${host}`) ||
-        (protectedRoute && site !== null && site !== "same-origin" && site !== "none")
+        !isUnixSocket &&
+        ((host !== `127.0.0.1:${srv.port}` && host !== `localhost:${srv.port}`) ||
+          (origin !== null && origin !== `http://${host}`) ||
+          (protectedRoute && site !== null && site !== "same-origin" && site !== "none"))
       ) {
         return new Response("Forbidden", { status: 403 });
       }
@@ -1094,14 +1350,16 @@ try {
 
       if (req.method === "GET" && pathname === "/api/status") {
         const counts = store.getCounts();
+        const activePort = server?.port ?? DEFAULT_PORT;
         return Response.json({
           ok: true,
           version: PALETTE_VERSION,
           userName: loadConfig().userName,
           pid: process.pid,
           uptimeMs: Date.now() - STARTED_AT,
-          port: srv.port,
-          url: `http://127.0.0.1:${srv.port}`,
+          port: activePort,
+          url: `http://127.0.0.1:${activePort}`,
+          ...(SOCKET_PATH ? { socketPath: SOCKET_PATH } : {}),
           browserClients: browserSockets.size,
           ...counts,
           persisted: store.persisted,
@@ -1114,15 +1372,110 @@ try {
         return Response.json({ ok: true, uiBuildHash: currentUiBuildHash, notified: browserSockets.size });
       }
 
-      if (req.method === "POST" && pathname === "/api/stop") {
+      if (req.method === "POST" && (pathname === "/api/stop" || pathname === "/api/shutdown")) {
         setTimeout(() => {
-          srv.stop(true);
+          try {
+            cmuxEventsProc?.kill();
+          } catch {}
+          try {
+            unixServer?.stop(true);
+          } catch {}
+          cleanupUnixSocket();
+          try {
+            server?.stop(true);
+          } catch {}
           try {
             store.close();
           } catch {}
           process.exit(0);
         }, 50);
         return Response.json({ ok: true, stopping: true });
+      }
+
+      if (req.method === "GET" && pathname === "/api/jobs") {
+        const screenId = url.searchParams.get("screenId") || undefined;
+        const workspace = url.searchParams.get("workspace") || undefined;
+        const surfaceId = url.searchParams.get("surfaceId") || undefined;
+        const sessionId = url.searchParams.get("sessionId") || undefined;
+        const statusParam = url.searchParams.get("status");
+        const statuses = statusParam
+          ? (statusParam.split(",").map((s) => s.trim()).filter(Boolean) as DispatchJobRecord["status"][])
+          : undefined;
+        const limit = parseLimitParam(url.searchParams.get("limit"));
+        return Response.json({
+          ok: true,
+          jobs: store.listDispatchJobs({ screenId, workspace, statuses, surfaceId, sessionId, limit }),
+        });
+      }
+
+      if (req.method === "POST" && pathname === "/api/jobs/claim-next") {
+        let body: {
+          screenId?: string;
+          workspace?: string;
+          surfaceId?: string;
+          sessionId?: string;
+          pid?: number;
+        } = {};
+        try {
+          const text = await req.text();
+          if (text.trim()) body = JSON.parse(text) as typeof body;
+        } catch {
+          return Response.json({ ok: false, error: "Invalid JSON body" }, { status: 400 });
+        }
+        const job = store.claimNextDispatchJob({
+          screenId: body.screenId?.trim() || undefined,
+          workspace: body.workspace?.trim() || undefined,
+          surfaceId: body.surfaceId?.trim() || undefined,
+          sessionId: body.sessionId?.trim() || undefined,
+          pid: typeof body.pid === "number" ? body.pid : undefined,
+        });
+        if (!job) {
+          return Response.json({ ok: true, job: null });
+        }
+        cancelPendingWaiterAck(job.screenId, false);
+        broadcastState();
+        return Response.json({ ok: true, job });
+      }
+
+      const jobClaimMatch = pathname.match(/^\/api\/jobs\/([^/]+)\/(claim|ack|complete)$/);
+      if (req.method === "POST" && jobClaimMatch) {
+        const jobId = decodeURIComponent(jobClaimMatch[1]!);
+        const action = jobClaimMatch[2]!;
+        let body: { pid?: number; sessionId?: string } = {};
+        try {
+          const text = await req.text();
+          if (text.trim()) body = JSON.parse(text) as typeof body;
+        } catch {}
+
+        if (action === "complete") {
+          const updated = store.updateDispatchJob(jobId, {
+            status: "completed",
+            leaseExpiresAt: null,
+            completed: true,
+          });
+          if (!updated) return Response.json({ ok: false, error: "Job not found" }, { status: 404 });
+          broadcastState();
+          return Response.json({ ok: true, job: updated });
+        }
+
+        const claimed = store.claimDispatchJob(jobId, {
+          pid: typeof body.pid === "number" ? body.pid : undefined,
+          sessionId: body.sessionId?.trim() || undefined,
+        });
+        if (!claimed) {
+          return Response.json({ ok: false, error: "Job not found" }, { status: 404 });
+        }
+        cancelPendingWaiterAck(claimed.screenId, false);
+        broadcastState();
+        return Response.json({ ok: true, job: claimed });
+      }
+
+      const jobGetMatch = pathname.match(/^\/api\/jobs\/([^/]+)$/);
+      if (req.method === "GET" && jobGetMatch) {
+        const jobId = decodeURIComponent(jobGetMatch[1]!);
+        const job = store.getDispatchJob(jobId);
+        if (!job) return Response.json({ ok: false, error: "Job not found" }, { status: 404 });
+        return Response.json({ ok: true, job });
       }
 
       if (req.method === "GET" && pathname === "/api/skills/suggest") {
@@ -2133,13 +2486,21 @@ try {
         const replyId = `r_${now.toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
 
         const waiters = cliWaiters.get(screenId);
-        const useWaiter = body.mode !== "standalone" && Boolean(waiters && waiters.size > 0);
+        let useWaiter = body.mode !== "standalone" && Boolean(waiters && waiters.size > 0);
+        if (useWaiter && (screen.provenance?.harness || "").trim().toLowerCase() === "codex") {
+          const liveAgents = await pollCmuxLiveAgents();
+          const liveMatch = findMatchingLiveAgent(screen, liveAgents);
+          if (liveMatch?.lifecycle && liveMatch.lifecycle !== "running") {
+            closeWaitersForScreen(screenId, "superseded");
+            useWaiter = false;
+          }
+        }
         if (useWaiter && waiters) {
           store.appendThreadMessage(screenId, itemId, userMsg);
           const author = screen.provenance?.harness || "agent";
           store.upsertThreadReply(screenId, itemId, replyId, "", true, author);
           const replyCommand = `maistro reply ${screenId} ${itemId} --message-id ${replyId} --author ${author} "<your concise markdown answer>"`;
-          const response: ScreenResponse & { replyCommand?: string; instruction?: string } = {
+          const response: ScreenResponse & { replyCommand?: string; instruction?: string; jobId?: string } = {
             action: "question",
             selectedItems: [itemId],
             question: question || "(Attached image)",
@@ -2152,8 +2513,27 @@ try {
             ...(attachments && attachments.length > 0 ? { attachments: { [itemId]: attachments } } : {}),
             note: "",
           };
+          const cmuxSurfaceId = screen.provenance?.cmuxSurfaceId?.trim();
+          const cmuxWorkspaceId = screen.provenance?.cmuxWorkspaceId?.trim();
+          const canCmuxWake = Boolean((cmuxSurfaceId || cmuxWorkspaceId) && getCmuxBin());
+          const qJob = store.enqueueDispatchJob({
+            screenId,
+            workspace: screen.workspace,
+            kind: "question",
+            status: canCmuxWake ? "leased" : "running",
+            itemIds: [itemId],
+            prompt: response.instruction || replyCommand,
+            response,
+            targetHarness: author,
+            targetSessionId: screen.provenance?.sessionId,
+            targetWorkspaceId: cmuxWorkspaceId,
+            targetSurfaceId: cmuxSurfaceId,
+            dispatchedVia: "waiter",
+            ...(canCmuxWake ? { leaseExpiresAt: Date.now() + WAITER_ACK_TIMEOUT_MS } : {}),
+          });
+          response.jobId = qJob.id;
           cliWaiters.delete(screenId);
-          const out = JSON.stringify({ type: "answered", screenId, response });
+          const out = JSON.stringify({ type: "answered", screenId, jobId: qJob.id, response });
           for (const cliWs of waiters) {
             try {
               cliWs.send(out);
@@ -2161,7 +2541,7 @@ try {
             } catch {}
           }
           broadcastState();
-          return Response.json({ ok: true, mode: "waiter", replyId, author });
+          return Response.json({ ok: true, mode: "waiter", jobId: qJob.id, replyId, author });
         }
 
         // Next preference: continue the conversation directly in the live original cmux agent
@@ -2203,20 +2583,25 @@ try {
             );
             const qPrompt = qLines.join("\n");
 
-            const cmuxTarget = liveMatch.surfaceId || cmuxSurfaceId || liveMatch.workspaceId;
-            const res = dispatchToCmux(cmuxBin, {
-              harness: author,
-              target: cmuxTarget,
-              workspaceId: liveMatch.workspaceId,
-              surfaceId: liveMatch.surfaceId,
+            const qJob = store.enqueueDispatchJob({
+              screenId,
+              workspace: screen.workspace,
+              kind: "question",
+              status: "queued",
+              itemIds: [itemId],
               prompt: qPrompt,
+              targetHarness: author,
+              targetSessionId: liveMatch.sessionId,
+              targetWorkspaceId: liveMatch.workspaceId,
+              targetSurfaceId: liveMatch.surfaceId || cmuxSurfaceId,
             });
+            const wake = await wakeJobViaCmux(qJob);
 
-            if (res.exitCode === 0) {
+            if (wake.dispatched === "cmux") {
               store.appendThreadMessage(screenId, itemId, userMsg);
               store.upsertThreadReply(screenId, itemId, replyId, "", true, author);
               broadcastState();
-              return Response.json({ ok: true, mode: "cmux", replyId, author });
+              return Response.json({ ok: true, mode: "cmux", jobId: qJob.id, replyId, author });
             }
           }
         }
@@ -2270,6 +2655,7 @@ try {
           return Response.json({ ok: false, error: "Screen not found" }, { status: 404 });
         }
         if (!body.streaming) {
+          store.ackActiveJobsForScreen(screenId, "completed");
           const block = Array.isArray(updated.spec.blocks)
             ? (updated.spec.blocks as PaletteBlock[]).find((b) => b.id === itemId)
             : undefined;
@@ -2531,56 +2917,10 @@ try {
         const harness = screen.provenance?.harness || "";
         const cmuxBin = getCmuxBin();
         const canFallbackToCmux = body.dispatchCmux !== false && Boolean(cmuxTarget && cmuxBin);
-
-        const attemptCmuxDispatch = async (
-          targetScreen: ScreenRecord,
-          targetItemIds: string[],
-          forcePaste: boolean,
-        ): Promise<{ dispatched: "cmux" | "queued"; target?: string; prompt: string; warning?: string }> => {
-          const execPrompt = formatExecutePrompt(targetScreen, response);
-          if (!canFallbackToCmux || !cmuxTarget || !cmuxBin) {
-            markItemsState("queued", "queued", undefined, targetItemIds);
-            return { dispatched: "queued", prompt: execPrompt };
-          }
-
-          let effectiveHarness = targetScreen.provenance?.harness || "";
-          if (!supportsCmuxHookWake(effectiveHarness) && cmuxSurfaceId) {
-            const liveAgents = await pollCmuxLiveAgents();
-            const liveOnSurface = liveAgents.find((a) => a.surfaceId === cmuxSurfaceId);
-            if (liveOnSurface) {
-              effectiveHarness = liveOnSurface.agent || effectiveHarness;
-            } else if (cachedCmuxTerminalSurfaceIds.has(cmuxSurfaceId)) {
-              const shellSummary = "Agent is no longer running in that cmux pane";
-              markItemsState("queued", "queued", shellSummary, targetItemIds);
-              return {
-                dispatched: "queued",
-                target: cmuxTarget,
-                prompt: execPrompt,
-                warning: `${shellSummary} — queued & copied prompt instead of pasting into shell.`,
-              };
-            }
-          }
-
-          const res = dispatchToCmux(cmuxBin, {
-            harness: effectiveHarness,
-            target: cmuxTarget,
-            workspaceId: cmuxWorkspaceId,
-            surfaceId: cmuxSurfaceId,
-            prompt: execPrompt,
-            force: forcePaste,
-          });
-
-          if (res.exitCode === 0) {
-            markItemsState("running", "cmux", undefined, targetItemIds);
-            return { dispatched: "cmux", target: cmuxTarget, prompt: execPrompt };
-          }
-          const rawErr = res.stderr?.toString().trim() || `cmux dispatch exited with ${res.exitCode}`;
-          const { summary, warning } = describeCmuxFailure(rawErr);
-          markItemsState("queued", "queued", summary, targetItemIds);
-          return { dispatched: "queued", target: cmuxTarget, prompt: execPrompt, warning };
-        };
+        const execPrompt = formatExecutePrompt(screen, response);
 
         cancelPendingWaiterAck(screenId, false);
+        store.cancelJobsForScreen(screenId);
 
         const waiters = cliWaiters.get(screenId);
         if (waiters && waiters.size > 0) {
@@ -2603,12 +2943,30 @@ try {
                 ? store.answerScreen(screenId, response)
                 : store.recordExecution(screenId, response);
             if (updated) {
+              const awaitingAck = canFallbackToCmux && selectedItems.length > 0;
+              const job = store.enqueueDispatchJob({
+                screenId,
+                workspace: updated.workspace,
+                kind: "execute",
+                status: awaitingAck ? "leased" : "running",
+                itemIds: selectedItems,
+                prompt: execPrompt,
+                response,
+                targetHarness: harness,
+                targetSessionId: updated.provenance?.sessionId,
+                targetWorkspaceId: cmuxWorkspaceId,
+                targetSurfaceId: cmuxSurfaceId,
+                dispatchedVia: "waiter",
+                ...(awaitingAck ? { leaseExpiresAt: Date.now() + WAITER_ACK_TIMEOUT_MS } : {}),
+              });
+
               cliWaiters.delete(screenId);
               store.markDelivered(updated.id);
               const out = JSON.stringify({
                 type: "answered",
                 screenId: updated.id,
-                response,
+                jobId: job.id,
+                response: { ...response, jobId: job.id },
               });
               for (const cliWs of waiters) {
                 try {
@@ -2617,34 +2975,16 @@ try {
                 } catch {}
               }
 
-              if (canFallbackToCmux && selectedItems.length > 0) {
+              if (awaitingAck) {
                 // Separate socket delivery from execution start: hold items in queued (dispatched="waiter")
-                // until the agent calls `maistro start`/PATCH or cmux reports `lifecycle === "running"`.
+                // and durably lease the job in SQLite until `maistro claim`/`start`/PATCH or `cmux` running.
                 markItemsState("queued", "waiter", "Delivered to waiter — awaiting agent start…");
                 const timer = setTimeout(() => {
                   void (async () => {
                     pendingWaiterAcks.delete(screenId);
-                    const latest = store.getScreen(screenId);
-                    if (!latest || isTerminalForWaiter(latest)) return;
-                    const unacked = selectedItems.filter((id) => {
-                      const st = latest.itemStates?.[id];
-                      return st?.state === "queued" && st.dispatched === "waiter";
-                    });
-                    if (unacked.length === 0) return;
-
-                    const liveAgents = await pollCmuxLiveAgents();
-                    const match = findMatchingLiveAgent(latest, liveAgents);
-                    if (match?.lifecycle === "running") {
-                      markItemsState("running", "waiter", undefined, unacked);
-                      broadcastState();
-                      return;
-                    }
-
-                    // Waiter went unattended across an idle turn — fall back to cmux wake-up automatically!
-                    await attemptCmuxDispatch(latest, unacked, false);
-                    broadcastState();
+                    await sweepExpiredDispatchLeases();
                   })();
-                }, WAITER_ACK_TIMEOUT_MS);
+                }, WAITER_ACK_TIMEOUT_MS + 20);
                 timer.unref?.();
                 pendingWaiterAcks.set(screenId, { timer, itemIds: [...selectedItems], response });
               } else {
@@ -2655,8 +2995,9 @@ try {
               broadcastState();
               return Response.json({
                 ok: true,
+                jobId: job.id,
                 dispatched: "waiter",
-                awaitingAck: canFallbackToCmux && selectedItems.length > 0,
+                awaitingAck,
                 screen: attachWaiterStatus(finalScreen),
               });
             }
@@ -2675,13 +3016,36 @@ try {
           }
         }
 
-        const cmuxOutcome = await attemptCmuxDispatch(screen, selectedItems, Boolean(body.forceCmux));
+        const job = store.enqueueDispatchJob({
+          screenId,
+          workspace: screen.workspace,
+          kind: "execute",
+          status: "queued",
+          itemIds: selectedItems,
+          prompt: execPrompt,
+          response,
+          targetHarness: harness,
+          targetSessionId: screen.provenance?.sessionId,
+          targetWorkspaceId: cmuxWorkspaceId,
+          targetSurfaceId: cmuxSurfaceId,
+          dispatchedVia: "queued",
+        });
+
+        let cmuxOutcome: { dispatched: "cmux" | "queued"; target?: string; warning?: string };
+        if (!canFallbackToCmux) {
+          markItemsState("queued", "queued", undefined, selectedItems);
+          cmuxOutcome = { dispatched: "queued" };
+        } else {
+          cmuxOutcome = await wakeJobViaCmux(job, { forcePaste: Boolean(body.forceCmux) });
+        }
+
         broadcastState();
         return Response.json({
           ok: true,
+          jobId: job.id,
           dispatched: cmuxOutcome.dispatched,
           ...(cmuxOutcome.target ? { target: cmuxOutcome.target } : {}),
-          prompt: cmuxOutcome.prompt,
+          prompt: execPrompt,
           ...(cmuxOutcome.warning ? { warning: cmuxOutcome.warning } : {}),
         });
       }
@@ -2732,6 +3096,14 @@ try {
         }
         if (patch.itemStates || patch.status) {
           cancelPendingWaiterAck(screenId, false);
+          const vals = patch.itemStates
+            ? Object.values(patch.itemStates).filter((v): v is NonNullable<typeof v> => Boolean(v))
+            : [];
+          if (patch.status === "done" || patch.status === "review" || vals.some((v) => v.state === "done" || v.state === "review")) {
+            store.ackActiveJobsForScreen(screenId, "completed");
+          } else if (vals.some((v) => v.state === "running")) {
+            store.ackActiveJobsForScreen(screenId, "running");
+          }
         }
         const updated = store.updateScreen(screenId, patch);
         if (!updated) {
@@ -2830,8 +3202,17 @@ try {
 
         // 1. Active CLI waiter
         const waiters = cliWaiters.get(screenId);
-        if (waiters && waiters.size > 0) {
-          const response: ScreenResponse & { instruction?: string } = {
+        let useArtWaiter = Boolean(waiters && waiters.size > 0);
+        if (useArtWaiter && (screen.provenance?.harness || "").trim().toLowerCase() === "codex") {
+          const liveAgents = await pollCmuxLiveAgents();
+          const liveMatch = findMatchingLiveAgent(screen, liveAgents);
+          if (liveMatch?.lifecycle && liveMatch.lifecycle !== "running") {
+            closeWaitersForScreen(screenId, "superseded");
+            useArtWaiter = false;
+          }
+        }
+        if (useArtWaiter && waiters) {
+          const response: ScreenResponse & { instruction?: string; jobId?: string } = {
             action: "execute",
             selectedItems: itemId ? [itemId] : [],
             instruction: prompt,
@@ -2840,8 +3221,27 @@ try {
             comments: {},
             note: prompt,
           };
+          const cmuxSurfaceId = screen.provenance?.cmuxSurfaceId?.trim();
+          const cmuxWorkspaceId = screen.provenance?.cmuxWorkspaceId?.trim();
+          const canCmuxWake = Boolean((cmuxSurfaceId || cmuxWorkspaceId) && getCmuxBin());
+          const artJob = store.enqueueDispatchJob({
+            screenId,
+            workspace: screen.workspace,
+            kind: "artifact",
+            status: canCmuxWake ? "leased" : "running",
+            itemIds: itemId ? [itemId] : [],
+            prompt,
+            response,
+            targetHarness: screen.provenance?.harness,
+            targetSessionId: screen.provenance?.sessionId,
+            targetWorkspaceId: cmuxWorkspaceId,
+            targetSurfaceId: cmuxSurfaceId,
+            dispatchedVia: "waiter",
+            ...(canCmuxWake ? { leaseExpiresAt: Date.now() + WAITER_ACK_TIMEOUT_MS } : {}),
+          });
+          response.jobId = artJob.id;
           cliWaiters.delete(screenId);
-          const out = JSON.stringify({ type: "answered", screenId, response });
+          const out = JSON.stringify({ type: "answered", screenId, jobId: artJob.id, response });
           for (const cliWs of waiters) {
             try {
               cliWs.send(out);
@@ -2849,7 +3249,7 @@ try {
             } catch {}
           }
           broadcastState();
-          return Response.json({ ok: true, dispatched: "waiter", kind, prompt });
+          return Response.json({ ok: true, dispatched: "waiter", jobId: artJob.id, kind, prompt });
         }
 
         // 2. Live original cmux agent
@@ -2864,17 +3264,23 @@ try {
               (!cmuxSurfaceId && cmuxWorkspaceId && a.workspaceId === cmuxWorkspaceId),
           );
           if (liveMatch) {
-            const cmuxTarget = liveMatch.surfaceId || cmuxSurfaceId || liveMatch.workspaceId;
-            const res = dispatchToCmux(cmuxBin, {
-              harness: liveMatch.agent || screen.provenance?.harness || "",
-              target: cmuxTarget,
-              workspaceId: liveMatch.workspaceId,
-              surfaceId: liveMatch.surfaceId,
+            const artJob = store.enqueueDispatchJob({
+              screenId,
+              workspace: screen.workspace,
+              kind: "artifact",
+              status: "queued",
+              itemIds: itemId ? [itemId] : [],
               prompt,
+              targetHarness: liveMatch.agent || screen.provenance?.harness || "",
+              targetSessionId: liveMatch.sessionId,
+              targetWorkspaceId: liveMatch.workspaceId,
+              targetSurfaceId: liveMatch.surfaceId || cmuxSurfaceId,
             });
-            if (res.exitCode === 0) {
+            const wake = await wakeJobViaCmux(artJob);
+            if (wake.dispatched === "cmux") {
               return Response.json({
                 ok: true,
+                jobId: artJob.id,
                 dispatched: "cmux",
                 kind,
                 author: liveMatch.agent,
@@ -2979,8 +3385,9 @@ try {
       }
 
       return serveSpaIndex();
-    },
-    websocket: {
+}
+
+const wsHandlers: NonNullable<Parameters<typeof Bun.serve<WsData>>[0]["websocket"]> = {
       open(ws) {
         if (ws.data.role === "browser") {
           browserSockets.add(ws);
@@ -3083,6 +3490,14 @@ try {
         if (msg.type === "update_screen" && msg.screenId && msg.patch && typeof msg.patch === "object") {
           if (msg.patch.itemStates || msg.patch.status) {
             cancelPendingWaiterAck(msg.screenId, false);
+            const vals = msg.patch.itemStates
+              ? Object.values(msg.patch.itemStates).filter((v): v is NonNullable<typeof v> => Boolean(v))
+              : [];
+            if (msg.patch.status === "done" || msg.patch.status === "review" || vals.some((v) => v.state === "done" || v.state === "review")) {
+              store.ackActiveJobsForScreen(msg.screenId, "completed");
+            } else if (vals.some((v) => v.state === "running")) {
+              store.ackActiveJobsForScreen(msg.screenId, "running");
+            }
           }
           const updated = store.updateScreen(msg.screenId, msg.patch);
           if (updated) {
@@ -3147,7 +3562,16 @@ try {
           }
         }
       },
+};
+
+try {
+  server = Bun.serve<WsData>({
+    hostname: "127.0.0.1",
+    port: DEFAULT_PORT,
+    fetch(req, srv) {
+      return handleFetch(req, srv, false);
     },
+    websocket: wsHandlers,
   });
 } catch (err) {
   // Handle race where two processes spawn the daemon at the exact same moment
@@ -3166,6 +3590,31 @@ try {
   throw err;
 }
 
+if (SOCKET_PATH) {
+  try {
+    mkdirSync(dirname(SOCKET_PATH), { recursive: true });
+    cleanupUnixSocket();
+    unixServer = Bun.serve<WsData>({
+      unix: SOCKET_PATH,
+      fetch(req, srv) {
+        return handleFetch(req, srv, true);
+      },
+      websocket: wsHandlers,
+    });
+    chmodSync(SOCKET_PATH, 0o600);
+    process.on("SIGINT", () => {
+      cleanupUnixSocket();
+      process.exit(0);
+    });
+    process.on("SIGTERM", () => {
+      cleanupUnixSocket();
+      process.exit(0);
+    });
+  } catch (err) {
+    console.warn(`[maistro daemon] warning: could not bind unix socket ${SOCKET_PATH}:`, err);
+  }
+}
+
 // Keep CLI waiters alive across hours of idle think-time with a 25s heartbeat
 setInterval(() => {
   for (const set of cliWaiters.values()) {
@@ -3177,4 +3626,6 @@ setInterval(() => {
   }
 }, 25_000);
 
-console.log(`[maistro daemon v${PALETTE_VERSION}] listening on http://127.0.0.1:${server.port}`);
+console.log(
+  `[maistro daemon v${PALETTE_VERSION}] listening on http://127.0.0.1:${server.port}${unixServer && SOCKET_PATH ? ` + unix:${SOCKET_PATH}` : ""}`,
+);
