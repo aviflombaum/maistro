@@ -1,3 +1,4 @@
+import { version as packageVersion } from "../package.json";
 import { Inbox, PanelLeft, X } from "lucide-react";
 import { StrictMode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
@@ -178,7 +179,7 @@ function App() {
   const [workspaces, setWorkspaces] = useState<WorkspaceSummary[]>([]);
   const [liveAgents, setLiveAgents] = useState<LiveAgentSession[]>([]);
   const [notifications, setNotifications] = useState<NotificationEvent[]>([]);
-  const [version, setVersion] = useState("1.0.0");
+  const [version, setVersion] = useState(packageVersion);
   const [userName, setUserName] = useState("You");
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [wsStatus, setWsStatus] = useState<WsConnectionStatus>("connecting");
@@ -264,7 +265,7 @@ function App() {
           setHistoryScreens(apply);
         },
         onState: (state: StateBroadcast) => {
-          setVersion(state.version || "1.0.0");
+          setVersion(state.version || packageVersion);
           if (state.userName) setUserName(state.userName);
           setScreens(state.screens);
           setWorkspaces(state.workspaces);

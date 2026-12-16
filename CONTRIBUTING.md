@@ -39,3 +39,11 @@ bun test
 ```
 
 Before opening a pull request, please ensure `bun run typecheck` and `bun test` pass with no failures, and rebuild `dist/ui/` (`bun run build:ui`) if you touched anything under `ui/`. Keep pull requests small, focused, and easy to review.
+
+## Release maintenance
+
+For user-visible changes, add an entry under Unreleased in [CHANGELOG.md](CHANGELOG.md) or update the current numbered candidate. Check CLI examples, README screenshots, the agent skill and the website against the new behavior.
+
+The optional [changelog](maintainer-skills/maistro-changelog/SKILL.md) and [release](maintainer-skills/maistro-release/SKILL.md) skills are for maintainers. Use `bun run release:check` for a read-only consistency check and `bun run release:notes` to print the current version’s GitHub notes. Follow [distribution](docs/distribution.md) for the separate signing and rollout steps.
+
+Run `bun scripts/install-maintainer-skills.ts` to install one copy of each maintainer skill under `~/.agents/skills` and link it into existing Claude, Gemini and Codex skill directories. Reruns compare the installed copies with the checkout. Review any differences before manually updating the canonical files. Existing customizations are never overwritten.

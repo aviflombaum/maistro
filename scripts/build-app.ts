@@ -18,7 +18,8 @@ const ROOT = resolve(dirname(import.meta.dir));
 const SWIFT_SRC = join(ROOT, "macos", "MaistroApp.swift");
 const FAVICON_SVG = join(ROOT, "ui", "assets", "favicon.svg");
 const PKG_JSON = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")) as { version?: string };
-const VERSION = PKG_JSON.version ?? "1.1.0";
+const VERSION = PKG_JSON.version;
+if (!VERSION) throw Error("Missing package version");
 
 const DIST_DIR = join(ROOT, "dist");
 const APP_NAME = "mAIstro";
