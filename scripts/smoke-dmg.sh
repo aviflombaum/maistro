@@ -27,7 +27,7 @@ if [[ -n ${SPARKLE_PUBLIC_KEY:-} ]]; then
   test "$(plutil -extract CFBundleVersion raw -o - "$info")" = "$BUILD_NUMBER"
   test "$(plutil -extract SUFeedURL raw -o - "$info")" = "https://github.com/aviflombaum/maistro/releases/latest/download/appcast-$arch.xml"
   for file in mAIstro maistro-daemon maistro-cli; do
-    lipo -verify_arch "$cpu" "$bin/$file"
+    lipo "$bin/$file" -verify_arch "$cpu"
   done
 fi
 ln -s "$bin/maistro-cli" "$work/maistro"
