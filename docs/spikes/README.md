@@ -2,7 +2,7 @@
 
 Written 2026-12-16 against mAIstro 1.4.0. Research only; nothing here is implemented.
 
-Five questions, one doc each:
+Six questions, one doc each:
 
 | Question | Doc | Short answer |
 | --- | --- | --- |
@@ -11,6 +11,7 @@ Five questions, one doc each:
 | Can a ticket be worked on in a cloud environment? | [cloud-dispatch.md](cloud-dispatch.md) | Starting one is a single CLI flag. Getting mid-run questions back into a loopback-only inbox is the hard part. |
 | How do I find something I worked on and reopen it? Does SQLite have a vector database? | [search-and-recall.md](search-and-recall.md) | Not built in, and no index is needed at this size. Search today is the real gap. Keyword search with SQLite's FTS5 is small work; on-device embeddings can follow. |
 | Can mAIstro give daily and weekly insights that improve how I work? | [insights.md](insights.md) | Counts are possible today. Time in each stage is not, because the ledger overwrites status. An event log has to come first, since history cannot be backfilled. |
+| Could people bring their own cloud? How does Loopyard overlap? Does mAIstro need GitHub sign-in? | [byo-cloud-loopyard-and-github-auth.md](byo-cloud-loopyard-and-github-auth.md) | Bring-your-own-cloud fits the boundary and is v3: a runner on a machine in the user's account, reached over SSH. Loopyard runs Claude agents; mAIstro records decisions, so they complement each other. GitHub sign-in is needed for the packaged app and remote machines, not for the first PR loop. |
 
 Each doc lists options from least to most work, a recommendation, where the line is, and what was not verified.
 
