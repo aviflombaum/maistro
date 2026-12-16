@@ -1,0 +1,727 @@
+import Cocoa
+import WebKit
+
+/// Transparent native drag handle placed in the top traffic-light inset strip
+/// so dragging moves the frameless window and double-clicking zooms it.
+private final class TitlebarDragView: NSView {
+    override var mouseDownCanMoveWindow: Bool { true }
+
+    override func mouseDown(with event: NSEvent) {
+        if event.clickCount == 2 {
+            window?.zoom(nil)
+            return
+        }
+        window?.performDrag(with: event)
+    }
+}
+
+@main
+final class MaistroAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
+    private var window: NSWindow!
+    private var webView: WKWebView!
+    private var statusItem: NSStatusItem?
+    private var statusMenu: NSMenu!
+    private var statusSummaryMenuItem: NSMenuItem!
+    private var titleObservation: NSKeyValueObservation?
+    private var pendingURL: URL?
+    private var lastTargetURL: URL
+    private var retryTimer: Timer?
+    private var isShowingOfflinePage = false
+    private var pendingCount: Int = 0
+
+    private let baseURL: URL
+    private let allowedHosts: Set<String>
+
+    override init() {
+        let env = ProcessInfo.processInfo.environment
+        let port = env["MAISTRO_PORT"] ?? "4747"
+        let rawBase = env["MAISTRO_URL"] ?? "http://127.0.0.1:\(port)/"
+        let parsedBase = URL(string: rawBase) ?? URL(string: "http://127.0.0.1:4747/")!
+        self.baseURL = parsedBase
+        self.lastTargetURL = parsedBase
+
+        var hosts: Set<String> = ["127.0.0.1", "localhost"]
+        if let h = parsedBase.host {
+            hosts.insert(h)
+        }
+        self.allowedHosts = hosts
+        super.init()
+    }
+
+    static func main() {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.regular)
+        let delegate = MaistroAppDelegate()
+        app.delegate = delegate
+        app.run()
+    }
+
+    // MARK: - App Lifecycle
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        buildMainMenu()
+        buildStatusItem()
+        buildWindow()
+
+        // Support passing a URL directly via CLI args (e.g. `open -a mAIstro --args http://127.0.0.1:4747/w/foo`)
+        for arg in CommandLine.arguments.dropFirst() {
+            if let resolved = resolveIncomingURL(from: arg) {
+                pendingURL = resolved
+                break
+            }
+        }
+
+        let initialURL = pendingURL ?? baseURL
+        pendingURL = nil
+        navigate(to: initialURL)
+
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        showAndFocusWindow()
+        return true
+    }
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        guard let first = urls.first, let target = resolveIncomingURL(from: first) else {
+            showAndFocusWindow()
+            return
+        }
+        if webView != nil {
+            navigate(to: target)
+            showAndFocusWindow()
+        } else {
+            pendingURL = target
+        }
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        retryTimer?.invalidate()
+        titleObservation?.invalidate()
+    }
+
+    // MARK: - Menu Bar Status Item
+
+    private func buildStatusItem() {
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        statusItem = item
+
+        if let button = item.button {
+            if let img = NSImage(systemSymbolName: "wand.and.stars", accessibilityDescription: "mAIstro") {
+                img.isTemplate = true
+                button.image = img
+                button.imagePosition = .imageLeading
+            } else {
+                button.title = "mAIstro"
+            }
+            button.toolTip = "mAIstro — Click to toggle window, Right-click for menu"
+            button.target = self
+            button.action = #selector(statusItemClicked(_:))
+            button.sendAction(on: [.leftMouseUp, .rightMouseUp])
+        }
+
+        let menu = NSMenu()
+        let summaryItem = NSMenuItem(title: "mAIstro · Inbox Zero", action: nil, keyEquivalent: "")
+        summaryItem.isEnabled = false
+        statusSummaryMenuItem = summaryItem
+        menu.addItem(summaryItem)
+        menu.addItem(.separator())
+
+        menu.addItem(withTitle: "Show / Focus mAIstro", action: #selector(menuShowWindow(_:)), keyEquivalent: "")
+        menu.addItem(.separator())
+
+        let inboxItem = menu.addItem(withTitle: "Inbox", action: #selector(menuJumpToPath(_:)), keyEquivalent: "")
+        inboxItem.representedObject = "/inbox"
+        let inProgressItem = menu.addItem(withTitle: "In Progress", action: #selector(menuJumpToPath(_:)), keyEquivalent: "")
+        inProgressItem.representedObject = "/in-progress"
+        let reviewItem = menu.addItem(withTitle: "To Review", action: #selector(menuJumpToPath(_:)), keyEquivalent: "")
+        reviewItem.representedObject = "/review"
+        let decisionsItem = menu.addItem(withTitle: "Decisions", action: #selector(menuJumpToPath(_:)), keyEquivalent: "")
+        decisionsItem.representedObject = "/decisions"
+
+        menu.addItem(.separator())
+        menu.addItem(withTitle: "Reload UI", action: #selector(reloadPage(_:)), keyEquivalent: "r")
+        menu.addItem(withTitle: "Open in Default Browser", action: #selector(openInBrowser(_:)), keyEquivalent: "")
+        menu.addItem(.separator())
+        menu.addItem(withTitle: "Quit mAIstro", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+
+        statusMenu = menu
+        updateStatusItemBadge()
+    }
+
+    @objc private func statusItemClicked(_ sender: NSStatusBarButton) {
+        let event = NSApp.currentEvent
+        let isRightClick = event?.type == .rightMouseUp
+            || (event?.modifierFlags.contains(.control) == true)
+            || (event?.modifierFlags.contains(.option) == true)
+
+        if isRightClick {
+            if let item = statusItem {
+                item.menu = statusMenu
+                item.button?.performClick(nil)
+                item.menu = nil
+            }
+            return
+        }
+
+        // Left-click toggles the window: hide if currently frontmost, otherwise show & focus
+        if window.isVisible && NSApp.isActive && window.isKeyWindow {
+            window.orderOut(nil)
+        } else {
+            showAndFocusWindow()
+        }
+    }
+
+    @objc private func menuShowWindow(_ sender: Any?) {
+        showAndFocusWindow()
+    }
+
+    @objc private func menuJumpToPath(_ sender: NSMenuItem) {
+        guard let path = sender.representedObject as? String else { return }
+        var comps = URLComponents(url: baseURL, resolvingAgainstBaseURL: false)
+        comps?.path = path
+        if let target = comps?.url {
+            navigate(to: target)
+        }
+        showAndFocusWindow()
+    }
+
+    private func updateStatusItemBadge() {
+        if let button = statusItem?.button {
+            if pendingCount > 0 {
+                button.title = " \(pendingCount)"
+                button.font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
+            } else {
+                button.title = ""
+            }
+        }
+        statusSummaryMenuItem?.title = pendingCount > 0
+            ? "mAIstro · \(pendingCount) pending in Inbox"
+            : "mAIstro · Inbox Zero"
+    }
+
+    // MARK: - Window & WebView Setup
+
+    private func buildWindow() {
+        let initialRect = NSRect(x: 0, y: 0, width: 1360, height: 860)
+        window = NSWindow(
+            contentRect: initialRect,
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+            backing: .buffered,
+            defer: false
+        )
+        window.title = "mAIstro"
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.minSize = NSSize(width: 820, height: 560)
+        window.delegate = self
+        window.isReleasedWhenClosed = false
+        window.collectionBehavior = [.fullScreenPrimary]
+        window.tabbingMode = .disallowed
+        window.backgroundColor = NSColor(calibratedRed: 0.06, green: 0.07, blue: 0.09, alpha: 1.0)
+
+        if !window.setFrameUsingName("MaistroMainWindow") {
+            window.center()
+        }
+        window.setFrameAutosaveName("MaistroMainWindow")
+
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .default()
+        config.preferences.javaScriptCanOpenWindowsAutomatically = false
+        config.defaultWebpagePreferences.allowsContentJavaScript = true
+
+        // Inject native shell marker + theme observer + top-bar drag support
+        let bridgeScript = WKUserScript(
+            source: """
+            (() => {
+              const root = document.documentElement;
+              root.dataset.maistroNative = "1";
+
+              const postTheme = () => {
+                try {
+                  const isDark = root.classList.contains("dark");
+                  const bg = document.body ? getComputedStyle(document.body).backgroundColor : "";
+                  window.webkit?.messageHandlers?.maistroTheme?.postMessage({ dark: isDark, bg });
+                } catch {}
+              };
+
+              if (document.readyState === "loading") {
+                document.addEventListener("DOMContentLoaded", postTheme, { once: true });
+              } else {
+                postTheme();
+              }
+
+              new MutationObserver(postTheme).observe(root, { attributes: true, attributeFilter: ["class"] });
+
+              // Allow dragging the frameless window from empty top-strip space (top 36px, non-interactive targets)
+              document.addEventListener("mousedown", (e) => {
+                if (e.button !== 0 || e.clientY > 36) return;
+                const el = e.target;
+                if (!(el instanceof Element)) return;
+                if (el.closest("a, button, input, textarea, select, [role='button'], [contenteditable='true']")) return;
+                try {
+                  window.webkit?.messageHandlers?.maistroDrag?.postMessage({ clicks: e.detail });
+                } catch {}
+              }, true);
+            })();
+            """,
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: true
+        )
+        config.userContentController.addUserScript(bridgeScript)
+        config.userContentController.add(self, name: "maistroTheme")
+        config.userContentController.add(self, name: "maistroDrag")
+
+        let container = NSView(frame: initialRect)
+        container.autoresizingMask = [.width, .height]
+
+        webView = WKWebView(frame: container.bounds, configuration: config)
+        webView.autoresizingMask = [.width, .height]
+        webView.navigationDelegate = self
+        webView.uiDelegate = self
+        webView.allowsBackForwardNavigationGestures = true
+        webView.setValue(false, forKey: "drawsBackground")
+        if #available(macOS 13.3, *) {
+            webView.isInspectable = true
+        }
+        container.addSubview(webView)
+
+        // Dedicated native drag strip across the sidebar's top traffic-light bar
+        let dragBar = TitlebarDragView(frame: NSRect(x: 76, y: initialRect.height - 34, width: 156, height: 34))
+        dragBar.autoresizingMask = [.minYMargin]
+        container.addSubview(dragBar)
+
+        // Mirror document.title to window title + native macOS Dock badge + menu bar count
+        titleObservation = webView.observe(\.title, options: [.new]) { [weak self] view, _ in
+            DispatchQueue.main.async {
+                self?.syncTitleAndBadge(view.title)
+            }
+        }
+
+        window.contentView = container
+    }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        // Hide window instead of destroying WebView so WebSocket, Dock badge, and menu bar count stay live.
+        sender.orderOut(nil)
+        return false
+    }
+
+    private func showAndFocusWindow() {
+        if window.isMiniaturized {
+            window.deminiaturize(nil)
+        }
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    // MARK: - WKScriptMessageHandler
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        if message.name == "maistroTheme", let body = message.body as? [String: Any] {
+            let isDark = (body["dark"] as? Bool) ?? true
+            window.appearance = NSAppearance(named: isDark ? .darkAqua : .aqua)
+            if let bgStr = body["bg"] as? String, let parsed = parseCSSColor(bgStr) {
+                window.backgroundColor = parsed
+            } else {
+                window.backgroundColor = isDark
+                    ? NSColor(calibratedRed: 0.06, green: 0.07, blue: 0.09, alpha: 1.0)
+                    : NSColor(calibratedRed: 0.98, green: 0.98, blue: 0.99, alpha: 1.0)
+            }
+            return
+        }
+
+        if message.name == "maistroDrag" {
+            if let body = message.body as? [String: Any], (body["clicks"] as? Int) == 2 {
+                window.zoom(nil)
+            } else if let event = NSApp.currentEvent {
+                window.performDrag(with: event)
+            }
+        }
+    }
+
+    private func parseCSSColor(_ css: String) -> NSColor? {
+        let trimmed = css.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("rgb") else { return nil }
+        let nums = trimmed
+            .components(separatedBy: CharacterSet(charactersIn: "rgba(), "))
+            .compactMap { Double($0) }
+        guard nums.count >= 3 else { return nil }
+        let alpha = nums.count >= 4 ? nums[3] : 1.0
+        return NSColor(
+            srgbRed: CGFloat(nums[0] / 255.0),
+            green: CGFloat(nums[1] / 255.0),
+            blue: CGFloat(nums[2] / 255.0),
+            alpha: CGFloat(alpha)
+        )
+    }
+
+    // MARK: - Navigation & Deep Linking
+
+    private func resolveIncomingURL(from raw: String) -> URL? {
+        guard let url = URL(string: raw) else { return nil }
+        return resolveIncomingURL(from: url)
+    }
+
+    private func resolveIncomingURL(from url: URL) -> URL? {
+        guard let scheme = url.scheme?.lowercased() else { return nil }
+
+        if scheme == "http" || scheme == "https" {
+            guard let host = url.host, allowedHosts.contains(host) else { return nil }
+            return url
+        }
+
+        if scheme == "maistro" {
+            if let comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
+               let encoded = comps.queryItems?.first(where: { $0.name == "url" })?.value,
+               let inner = URL(string: encoded),
+               let innerHost = inner.host,
+               allowedHosts.contains(innerHost) {
+                return inner
+            }
+
+            var path = url.path
+            if let host = url.host, !host.isEmpty, host != "open" {
+                path = "/\(host)\(path)"
+            }
+            if path.isEmpty { path = "/" }
+            var target = URLComponents(url: baseURL, resolvingAgainstBaseURL: false)
+            target?.path = path
+            target?.query = url.query
+            target?.fragment = url.fragment
+            return target?.url ?? baseURL
+        }
+
+        return nil
+    }
+
+    private func navigate(to url: URL) {
+        retryTimer?.invalidate()
+        retryTimer = nil
+        isShowingOfflinePage = false
+        lastTargetURL = url
+        webView.load(URLRequest(url: url))
+    }
+
+    private func isLocalURL(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased() else { return false }
+        if scheme == "about" || scheme == "data" || scheme == "blob" {
+            return true
+        }
+        if scheme == "http" || scheme == "https" {
+            if let host = url.host, allowedHosts.contains(host) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private func syncTitleAndBadge(_ rawTitle: String?) {
+        let title = (rawTitle ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        window.title = title.isEmpty ? "mAIstro" : title
+
+        // Parse leading "(N) " pending count set by ui/app.tsx
+        if title.hasPrefix("("),
+           let closeIdx = title.firstIndex(of: ")"),
+           closeIdx > title.index(after: title.startIndex) {
+            let countStr = String(title[title.index(after: title.startIndex)..<closeIdx])
+            if let n = Int(countStr), n > 0 {
+                pendingCount = n
+                NSApp.dockTile.badgeLabel = countStr
+                updateStatusItemBadge()
+                return
+            }
+        }
+        pendingCount = 0
+        NSApp.dockTile.badgeLabel = nil
+        updateStatusItemBadge()
+    }
+
+    // MARK: - WKNavigationDelegate
+
+    func webView(
+        _ webView: WKWebView,
+        decidePolicyFor navigationAction: WKNavigationAction,
+        decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
+    ) {
+        guard let url = navigationAction.request.url else {
+            decisionHandler(.allow)
+            return
+        }
+
+        if isLocalURL(url) {
+            decisionHandler(.allow)
+            return
+        }
+
+        if url.scheme == "http" || url.scheme == "https" || url.scheme == "mailto" {
+            NSWorkspace.shared.open(url)
+            decisionHandler(.cancel)
+            return
+        }
+
+        decisionHandler(.allow)
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        if let url = webView.url, isLocalURL(url), url.scheme?.hasPrefix("http") == true {
+            isShowingOfflinePage = false
+            retryTimer?.invalidate()
+            retryTimer = nil
+            lastTargetURL = url
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        let nsErr = error as NSError
+        if nsErr.domain == NSURLErrorDomain && nsErr.code == NSURLErrorCancelled {
+            return
+        }
+        showOfflineScreenAndRetry()
+    }
+
+    private func showOfflineScreenAndRetry() {
+        if !isShowingOfflinePage {
+            isShowingOfflinePage = true
+            let escapedURL = lastTargetURL.absoluteString
+                .replacingOccurrences(of: "&", with: "&amp;")
+                .replacingOccurrences(of: "<", with: "&lt;")
+                .replacingOccurrences(of: ">", with: "&gt;")
+            let html = """
+            <!doctype html>
+            <html>
+            <head>
+              <meta charset="utf-8" />
+              <style>
+                :root { color-scheme: dark; }
+                body {
+                  margin: 0; height: 100vh; display: flex; align-items: center; justify-content: center;
+                  background: #0f1117; color: #e2e8f0;
+                  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
+                }
+                .card { text-align: center; max-width: 360px; padding: 28px; }
+                h1 { font-size: 16px; font-weight: 600; margin: 0 0 8px; }
+                p { font-size: 13px; color: #94a3b8; margin: 0; line-height: 1.5; }
+                code { font-size: 12px; color: #818cf8; }
+              </style>
+            </head>
+            <body>
+              <div class="card">
+                <h1>Connecting to mAIstro daemon…</h1>
+                <p>Waiting for <code>\(escapedURL)</code> to respond. Retrying automatically.</p>
+              </div>
+            </body>
+            </html>
+            """
+            webView.loadHTMLString(html, baseURL: nil)
+        }
+
+        retryTimer?.invalidate()
+        retryTimer = Timer.scheduledTimer(withTimeInterval: 1.2, repeats: false) { [weak self] _ in
+            guard let self = self else { return }
+            self.webView.load(URLRequest(url: self.lastTargetURL))
+        }
+    }
+
+    // MARK: - WKUIDelegate
+
+    func webView(
+        _ webView: WKWebView,
+        createWebViewWith configuration: WKWebViewConfiguration,
+        for navigationAction: WKNavigationAction,
+        windowFeatures: WKWindowFeatures
+    ) -> WKWebView? {
+        if let url = navigationAction.request.url {
+            if isLocalURL(url) {
+                webView.load(navigationAction.request)
+            } else {
+                NSWorkspace.shared.open(url)
+            }
+        }
+        return nil
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        runJavaScriptAlertPanelWithMessage message: String,
+        initiatedByFrame frame: WKFrameInfo,
+        completionHandler: @escaping () -> Void
+    ) {
+        let alert = NSAlert()
+        alert.messageText = "mAIstro"
+        alert.informativeText = message
+        alert.addButton(withTitle: "OK")
+        alert.runModal()
+        completionHandler()
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        runJavaScriptConfirmPanelWithMessage message: String,
+        initiatedByFrame frame: WKFrameInfo,
+        completionHandler: @escaping (Bool) -> Void
+    ) {
+        let alert = NSAlert()
+        alert.messageText = "mAIstro"
+        alert.informativeText = message
+        alert.addButton(withTitle: "OK")
+        alert.addButton(withTitle: "Cancel")
+        completionHandler(alert.runModal() == .alertFirstButtonReturn)
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        runJavaScriptTextInputPanelWithPrompt prompt: String,
+        defaultText: String?,
+        initiatedByFrame frame: WKFrameInfo,
+        completionHandler: @escaping (String?) -> Void
+    ) {
+        let alert = NSAlert()
+        alert.messageText = "mAIstro"
+        alert.informativeText = prompt
+        let input = NSTextField(frame: NSRect(x: 0, y: 0, width: 280, height: 24))
+        input.stringValue = defaultText ?? ""
+        alert.accessoryView = input
+        alert.addButton(withTitle: "OK")
+        alert.addButton(withTitle: "Cancel")
+        if alert.runModal() == .alertFirstButtonReturn {
+            completionHandler(input.stringValue)
+        } else {
+            completionHandler(nil)
+        }
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        runOpenPanelWith parameters: WKOpenPanelParameters,
+        initiatedByFrame frame: WKFrameInfo,
+        completionHandler: @escaping ([URL]?) -> Void
+    ) {
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = parameters.allowsMultipleSelection
+        panel.canChooseDirectories = parameters.allowsDirectories
+        panel.canChooseFiles = true
+        panel.beginSheetModal(for: window) { response in
+            completionHandler(response == .OK ? panel.urls : nil)
+        }
+    }
+
+    // MARK: - Menu Actions
+
+    @objc private func reloadPage(_ sender: Any?) {
+        if isShowingOfflinePage {
+            navigate(to: lastTargetURL)
+        } else {
+            webView.reload()
+        }
+    }
+
+    @objc private func hardReloadPage(_ sender: Any?) {
+        webView.reloadFromOrigin()
+    }
+
+    @objc private func openInBrowser(_ sender: Any?) {
+        let url = (webView.url != nil && isLocalURL(webView.url!) && webView.url?.scheme?.hasPrefix("http") == true)
+            ? webView.url!
+            : lastTargetURL
+        NSWorkspace.shared.open(url)
+    }
+
+    @objc private func goBack(_ sender: Any?) {
+        if webView.canGoBack { webView.goBack() }
+    }
+
+    @objc private func goForward(_ sender: Any?) {
+        if webView.canGoForward { webView.goForward() }
+    }
+
+    @objc private func zoomIn(_ sender: Any?) {
+        webView.pageZoom = min(webView.pageZoom + 0.1, 2.5)
+    }
+
+    @objc private func zoomOut(_ sender: Any?) {
+        webView.pageZoom = max(webView.pageZoom - 0.1, 0.5)
+    }
+
+    @objc private func zoomReset(_ sender: Any?) {
+        webView.pageZoom = 1.0
+    }
+
+    // MARK: - Native Menu Bar
+
+    private func buildMainMenu() {
+        let mainMenu = NSMenu()
+
+        // App menu
+        let appMenuItem = NSMenuItem()
+        let appMenu = NSMenu()
+        appMenu.addItem(withTitle: "About mAIstro", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "Hide mAIstro", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        let hideOthers = appMenu.addItem(withTitle: "Hide Others", action: #selector(NSApplication.hideOtherApplications(_:)), keyEquivalent: "h")
+        hideOthers.keyEquivalentModifierMask = [.command, .option]
+        appMenu.addItem(withTitle: "Show All", action: #selector(NSApplication.unhideAllApplications(_:)), keyEquivalent: "")
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "Quit mAIstro", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appMenuItem.submenu = appMenu
+        mainMenu.addItem(appMenuItem)
+
+        // File menu
+        let fileMenuItem = NSMenuItem()
+        let fileMenu = NSMenu(title: "File")
+        let openBrowserItem = fileMenu.addItem(withTitle: "Open in Default Browser", action: #selector(openInBrowser(_:)), keyEquivalent: "b")
+        openBrowserItem.keyEquivalentModifierMask = [.command, .shift]
+        fileMenu.addItem(.separator())
+        fileMenu.addItem(withTitle: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        fileMenuItem.submenu = fileMenu
+        mainMenu.addItem(fileMenuItem)
+
+        // Edit menu (required for Cmd+C / Cmd+V / Cmd+A inside WKWebView)
+        let editMenuItem = NSMenuItem()
+        let editMenu = NSMenu(title: "Edit")
+        editMenu.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
+        let redo = editMenu.addItem(withTitle: "Redo", action: Selector(("redo:")), keyEquivalent: "z")
+        redo.keyEquivalentModifierMask = [.command, .shift]
+        editMenu.addItem(.separator())
+        editMenu.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editMenuItem.submenu = editMenu
+        mainMenu.addItem(editMenuItem)
+
+        // View menu
+        let viewMenuItem = NSMenuItem()
+        let viewMenu = NSMenu(title: "View")
+        viewMenu.addItem(withTitle: "Reload", action: #selector(reloadPage(_:)), keyEquivalent: "r")
+        let hardReload = viewMenu.addItem(withTitle: "Hard Reload", action: #selector(hardReloadPage(_:)), keyEquivalent: "r")
+        hardReload.keyEquivalentModifierMask = [.command, .shift]
+        viewMenu.addItem(.separator())
+        viewMenu.addItem(withTitle: "Back", action: #selector(goBack(_:)), keyEquivalent: "[")
+        viewMenu.addItem(withTitle: "Forward", action: #selector(goForward(_:)), keyEquivalent: "]")
+        viewMenu.addItem(.separator())
+        viewMenu.addItem(withTitle: "Actual Size", action: #selector(zoomReset(_:)), keyEquivalent: "0")
+        viewMenu.addItem(withTitle: "Zoom In", action: #selector(zoomIn(_:)), keyEquivalent: "+")
+        viewMenu.addItem(withTitle: "Zoom Out", action: #selector(zoomOut(_:)), keyEquivalent: "-")
+        viewMenu.addItem(.separator())
+        let fullScreen = viewMenu.addItem(withTitle: "Toggle Full Screen", action: #selector(NSWindow.toggleFullScreen(_:)), keyEquivalent: "f")
+        fullScreen.keyEquivalentModifierMask = [.command, .control]
+        viewMenuItem.submenu = viewMenu
+        mainMenu.addItem(viewMenuItem)
+
+        // Window menu
+        let windowMenuItem = NSMenuItem()
+        let windowMenu = NSMenu(title: "Window")
+        windowMenu.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        windowMenu.addItem(withTitle: "Zoom", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
+        windowMenu.addItem(.separator())
+        windowMenu.addItem(withTitle: "Bring All to Front", action: #selector(NSApplication.arrangeInFront(_:)), keyEquivalent: "")
+        windowMenuItem.submenu = windowMenu
+        mainMenu.addItem(windowMenuItem)
+
+        NSApp.mainMenu = mainMenu
+        NSApp.windowsMenu = windowMenu
+    }
+}

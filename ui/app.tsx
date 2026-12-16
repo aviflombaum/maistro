@@ -1,0 +1,844 @@
+import { Inbox, PanelLeft, X } from "lucide-react";
+import { StrictMode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createRoot } from "react-dom/client";
+import type {
+  LiveAgentSession,
+  NotificationEvent,
+  ScreenRecord,
+  ScreenResponse,
+  ScreenUpdatePatch,
+  StateBroadcast,
+  WorkspaceSummary,
+} from "../src/types.ts";
+import { CommandPalette } from "./components/CommandPalette.tsx";
+import { DecisionsView } from "./components/DecisionsView.tsx";
+import { DeferredView } from "./components/DeferredView.tsx";
+import { ScreenList } from "./components/ScreenList.tsx";
+import { ScreenView } from "./components/ScreenView.tsx";
+import { Sidebar, type SidebarRouteKey } from "./components/Sidebar.tsx";
+import { SweepDoneModal } from "./components/SweepDoneModal.tsx";
+import { Button } from "./components/ui/button.tsx";
+import { TooltipProvider } from "./components/ui/tooltip.tsx";
+import { getScreenTitle, isModifiedClick, isParkedStatus, isStaleStatus } from "./lib/helpers.ts";
+import { cn } from "./lib/utils.ts";
+import {
+  clearAllNotifications,
+  dismissNotification,
+  PaletteWsClient,
+  type WsConnectionStatus,
+} from "./lib/ws.ts";
+
+type Route =
+  | { kind: "inbox"; screenId?: string }
+  | { kind: "starred"; screenId?: string }
+  | { kind: "in-progress"; screenId?: string }
+  | { kind: "queued"; screenId?: string }
+  | { kind: "review"; screenId?: string }
+  | { kind: "waiting"; screenId?: string }
+  | { kind: "filed"; screenId?: string }
+  | { kind: "finished"; screenId?: string }
+  | { kind: "workspace"; workspace: string; screenId?: string }
+  | { kind: "agent"; sessionId: string; screenId?: string }
+  | { kind: "deferred" }
+  | { kind: "decisions" }
+  | { kind: "archived"; screenId?: string }
+  | { kind: "stale"; screenId?: string };
+
+function matchesLiveAgent(
+  s: ScreenRecord,
+  sessionId: string,
+  agent?: LiveAgentSession,
+): boolean {
+  if (s.provenance?.sessionId === sessionId) return true;
+  if (agent?.surfaceId && s.provenance?.cmuxSurfaceId === agent.surfaceId) return true;
+  if (agent?.workspaceId && s.provenance?.cmuxWorkspaceId === agent.workspaceId) return true;
+  return false;
+}
+
+function isStarredScreen(s: ScreenRecord): boolean {
+  return !s.archivedAt && (s.starredItems?.length ?? 0) > 0;
+}
+
+function isTerminalScreenStatus(status: ScreenRecord["status"]): boolean {
+  return status === "done" || status === "dismissed" || status === "superseded";
+}
+
+function isInProgressScreen(s: ScreenRecord): boolean {
+  if (s.archivedAt || isTerminalScreenStatus(s.status) || isParkedStatus(s.status) || !s.itemStates) return false;
+  return Object.values(s.itemStates).some((st) => st.state === "running");
+}
+
+function isQueuedScreen(s: ScreenRecord): boolean {
+  if (s.archivedAt || isTerminalScreenStatus(s.status) || isParkedStatus(s.status) || !s.itemStates) return false;
+  return Object.values(s.itemStates).some((st) => st.state === "queued");
+}
+
+function isToReviewScreen(s: ScreenRecord): boolean {
+  if (s.archivedAt || isTerminalScreenStatus(s.status) || isParkedStatus(s.status)) return false;
+  if (s.status === "review") return true;
+  if (s.itemStates && Object.values(s.itemStates).some((st) => st.state === "review")) return true;
+  return false;
+}
+
+function isWaitingScreen(s: ScreenRecord): boolean {
+  return !s.archivedAt && s.status === "waiting";
+}
+
+function isFiledScreen(s: ScreenRecord): boolean {
+  return !s.archivedAt && s.status === "filed";
+}
+
+function isFinishedScreen(s: ScreenRecord): boolean {
+  if (s.archivedAt || isStaleStatus(s.status) || isParkedStatus(s.status) || isInProgressScreen(s) || isToReviewScreen(s)) return false;
+  if (s.status === "done" || s.status === "answered") return true;
+  if (s.itemStates && Object.values(s.itemStates).some((st) => st.state === "done")) return true;
+  return false;
+}
+
+function parseRoute(pathname: string, search: string): Route {
+  const clean = pathname.replace(/\/+$/, "") || "/";
+  const params = new URLSearchParams(search);
+  const queryScreenId = params.get("s") || undefined;
+
+  if (clean === "/" || clean === "/inbox") {
+    return { kind: "inbox", screenId: queryScreenId };
+  }
+  if (clean === "/starred") {
+    return { kind: "starred", screenId: queryScreenId };
+  }
+  if (clean === "/in-progress") {
+    return { kind: "in-progress", screenId: queryScreenId };
+  }
+  if (clean === "/queued") {
+    return { kind: "queued", screenId: queryScreenId };
+  }
+  if (clean === "/review") {
+    return { kind: "review", screenId: queryScreenId };
+  }
+  if (clean === "/waiting") {
+    return { kind: "waiting", screenId: queryScreenId };
+  }
+  if (clean === "/filed") {
+    return { kind: "filed", screenId: queryScreenId };
+  }
+  if (clean === "/finished") {
+    return { kind: "finished", screenId: queryScreenId };
+  }
+  if (clean === "/decisions") {
+    return { kind: "decisions" };
+  }
+  if (clean === "/deferred") {
+    return { kind: "deferred" };
+  }
+  if (clean === "/archived") {
+    return { kind: "archived", screenId: queryScreenId };
+  }
+  if (clean === "/stale") {
+    return { kind: "stale", screenId: queryScreenId };
+  }
+  const agentMatch = clean.match(/^\/agent\/([^/]+)$/);
+  if (agentMatch && agentMatch[1]) {
+    return {
+      kind: "agent",
+      sessionId: decodeURIComponent(agentMatch[1]),
+      screenId: queryScreenId,
+    };
+  }
+  const wsMatch = clean.match(/^\/w\/([^/]+)(?:\/([^/]+))?$/);
+  if (wsMatch && wsMatch[1]) {
+    return {
+      kind: "workspace",
+      workspace: decodeURIComponent(wsMatch[1]),
+      screenId: wsMatch[2] ? decodeURIComponent(wsMatch[2]) : undefined,
+    };
+  }
+  return { kind: "inbox", screenId: queryScreenId };
+}
+
+function getInitialTheme(): "dark" | "light" {
+  try {
+    const saved = localStorage.getItem("maistro:theme");
+    if (saved === "light" || saved === "dark") return saved;
+  } catch {
+    // Ignore storage errors
+  }
+  return "dark";
+}
+
+function App() {
+  const [route, setRoute] = useState<Route>(() =>
+    parseRoute(window.location.pathname, window.location.search),
+  );
+  const [screens, setScreens] = useState<ScreenRecord[]>([]);
+  const [workspaces, setWorkspaces] = useState<WorkspaceSummary[]>([]);
+  const [liveAgents, setLiveAgents] = useState<LiveAgentSession[]>([]);
+  const [notifications, setNotifications] = useState<NotificationEvent[]>([]);
+  const [version, setVersion] = useState("1.0.0");
+  const [userName, setUserName] = useState("You");
+  const [soundEnabled, setSoundEnabled] = useState(true);
+  const [wsStatus, setWsStatus] = useState<WsConnectionStatus>("connecting");
+  const [theme, setTheme] = useState<"dark" | "light">(getInitialTheme);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [mobileListOpen, setMobileListOpen] = useState(false);
+  const [activeTag, setActiveTag] = useState<string | null>(null);
+  const [cmdOpen, setCmdOpen] = useState(false);
+  const [sweepDoneOpen, setSweepDoneOpen] = useState(false);
+  const [liveToasts, setLiveToasts] = useState<NotificationEvent[]>([]);
+  const [pendingSwitchScreen, setPendingSwitchScreen] = useState<ScreenRecord | null>(null);
+
+  const wsRef = useRef<PaletteWsClient | null>(null);
+  const isDirtyRef = useRef(false);
+  const routeRef = useRef(route);
+  const lastFocusIdRef = useRef<string | undefined>(undefined);
+  const seenNotifIdsRef = useRef<Set<string> | null>(null);
+  const toastTimersRef = useRef<Map<string, number>>(new Map());
+
+  routeRef.current = route;
+
+  // Apply theme class on <html>
+  useEffect(() => {
+    const root = document.documentElement;
+    if (theme === "dark") {
+      root.classList.add("dark");
+    } else {
+      root.classList.remove("dark");
+    }
+    try {
+      localStorage.setItem("maistro:theme", theme);
+    } catch {
+      // Ignore
+    }
+  }, [theme]);
+
+  const navigate = useCallback((path: string, replace = false) => {
+    const url = new URL(path, window.location.origin);
+    const full = `${url.pathname}${url.search}`;
+    if (replace) {
+      window.history.replaceState(null, "", full);
+    } else if (full !== `${window.location.pathname}${window.location.search}`) {
+      window.history.pushState(null, "", full);
+    }
+    setRoute(parseRoute(url.pathname, url.search));
+    setPendingSwitchScreen(null);
+    setMobileListOpen(false);
+  }, []);
+
+  // Browser back/forward
+  useEffect(() => {
+    const onPopState = () => {
+      setRoute(parseRoute(window.location.pathname, window.location.search));
+      setPendingSwitchScreen(null);
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, []);
+
+  // Global Cmd/Ctrl+K shortcut
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setCmdOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  // WebSocket lifecycle
+  useEffect(() => {
+    const initialWs = routeRef.current.kind === "workspace" ? routeRef.current.workspace : "*";
+    const client = new PaletteWsClient(
+      {
+        onStatus: setWsStatus,
+        onState: (state: StateBroadcast) => {
+          setVersion(state.version || "1.0.0");
+          if (state.userName) setUserName(state.userName);
+          setScreens(state.screens);
+          setWorkspaces(state.workspaces);
+          if (Array.isArray(state.liveAgents)) {
+            setLiveAgents(state.liveAgents);
+          }
+          if (Array.isArray(state.notifications)) {
+            setNotifications(state.notifications);
+            if (seenNotifIdsRef.current === null) {
+              // Seed existing notifications on initial load so refresh doesn't replay old toasts
+              seenNotifIdsRef.current = new Set(state.notifications.map((n) => n.id));
+            } else {
+              const fresh = state.notifications.filter((n) => !seenNotifIdsRef.current!.has(n.id));
+              for (const n of fresh) {
+                seenNotifIdsRef.current.add(n.id);
+              }
+              if (fresh.length > 0) {
+                setLiveToasts((prev) => [...fresh, ...prev].slice(0, 3));
+                for (const n of fresh) {
+                  const timer = window.setTimeout(() => {
+                    toastTimersRef.current.delete(n.id);
+                    setLiveToasts((prev) => prev.filter((t) => t.id !== n.id));
+                  }, 7000);
+                  toastTimersRef.current.set(n.id, timer);
+                }
+              }
+            }
+          }
+          setSoundEnabled(state.soundEnabled);
+
+          // Handle incoming focusId with anti-hijack protection
+          if (state.focusId && state.focusId !== lastFocusIdRef.current) {
+            lastFocusIdRef.current = state.focusId;
+            const target = state.screens.find((s) => s.id === state.focusId);
+            if (target) {
+              const cur = routeRef.current;
+              const currentlyViewingId =
+                cur.kind !== "decisions" && cur.kind !== "deferred" ? cur.screenId : undefined;
+              const inDifferentWorkspace =
+                cur.kind === "workspace" && cur.workspace !== target.workspace;
+
+              if (!inDifferentWorkspace && currentlyViewingId !== target.id) {
+                if (isDirtyRef.current) {
+                  setPendingSwitchScreen(target);
+                } else if (cur.kind === "workspace") {
+                  navigate(
+                    `/w/${encodeURIComponent(target.workspace)}/${encodeURIComponent(target.id)}`,
+                  );
+                } else if (cur.kind === "inbox") {
+                  navigate(`/inbox?s=${encodeURIComponent(target.id)}`);
+                }
+              }
+            }
+          }
+        },
+      },
+      initialWs,
+    );
+    wsRef.current = client;
+    client.connect();
+
+    return () => {
+      client.disconnect();
+      wsRef.current = null;
+    };
+  }, [navigate]);
+
+  // Keep WS subscription synced to route
+  useEffect(() => {
+    const targetWs = route.kind === "workspace" ? route.workspace : "*";
+    wsRef.current?.subscribe(targetWs);
+  }, [route.kind, route.kind === "workspace" ? route.workspace : "*"]);
+
+  // Derived counts & tag list
+  const totalPendingCount = useMemo(
+    () => screens.filter((s) => !s.archivedAt && s.status === "pending").length,
+    [screens],
+  );
+
+  const starredCount = useMemo(
+    () => screens.filter(isStarredScreen).length,
+    [screens],
+  );
+
+  const inProgressCount = useMemo(
+    () => screens.filter(isInProgressScreen).length,
+    [screens],
+  );
+
+  const queuedCount = useMemo(
+    () => screens.filter(isQueuedScreen).length,
+    [screens],
+  );
+
+  const toReviewCount = useMemo(
+    () => screens.filter(isToReviewScreen).length,
+    [screens],
+  );
+
+  const waitingCount = useMemo(
+    () => screens.filter(isWaitingScreen).length,
+    [screens],
+  );
+
+  const filedCount = useMemo(
+    () => screens.filter(isFiledScreen).length,
+    [screens],
+  );
+
+  const finishedCount = useMemo(
+    () => screens.filter(isFinishedScreen).length,
+    [screens],
+  );
+
+  const staleCount = useMemo(
+    () => screens.filter((s) => !s.archivedAt && isStaleStatus(s.status)).length,
+    [screens],
+  );
+
+  const archivedCount = useMemo(
+    () => screens.filter((s) => Boolean(s.archivedAt)).length,
+    [screens],
+  );
+
+  const tagCounts = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const s of screens) {
+      if (s.archivedAt) continue;
+      for (const t of s.tags ?? []) {
+        map.set(t, (map.get(t) ?? 0) + 1);
+      }
+    }
+    return Array.from(map.entries())
+      .map(([tag, count]) => ({ tag, count }))
+      .sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag));
+  }, [screens]);
+
+  // Update browser tab title
+  useEffect(() => {
+    const prefix = totalPendingCount > 0 ? `(${totalPendingCount}) ` : "";
+    if (route.kind === "workspace") {
+      document.title = `${prefix}#${route.workspace} · mAIstro`;
+    } else if (route.kind === "agent") {
+      const ag = liveAgents.find((a) => a.sessionId === route.sessionId);
+      document.title = `${prefix}${ag ? ag.workspaceName : "Agent"} · mAIstro`;
+    } else if (route.kind === "starred") {
+      document.title = `${prefix}Starred · mAIstro`;
+    } else if (route.kind === "in-progress") {
+      document.title = `${prefix}In Progress · mAIstro`;
+    } else if (route.kind === "queued") {
+      document.title = `${prefix}Queued · mAIstro`;
+    } else if (route.kind === "review") {
+      document.title = `${prefix}To Review · mAIstro`;
+    } else if (route.kind === "waiting") {
+      document.title = `${prefix}Waiting · mAIstro`;
+    } else if (route.kind === "filed") {
+      document.title = `${prefix}Filed · mAIstro`;
+    } else if (route.kind === "finished") {
+      document.title = `${prefix}Finished · mAIstro`;
+    } else if (route.kind === "decisions") {
+      document.title = `${prefix}Decisions · mAIstro`;
+    } else if (route.kind === "deferred") {
+      document.title = `${prefix}Deferred · mAIstro`;
+    } else if (route.kind === "archived") {
+      document.title = `${prefix}Archived · mAIstro`;
+    } else if (route.kind === "stale") {
+      document.title = `${prefix}Stale · mAIstro`;
+    } else {
+      document.title = `${prefix}Inbox · mAIstro`;
+    }
+  }, [totalPendingCount, route, liveAgents]);
+
+  // Screens scoped to the current middle-pane view
+  const listScreens = useMemo(() => {
+    switch (route.kind) {
+      case "inbox":
+        return screens.filter((s) => !s.archivedAt);
+      case "starred":
+        return screens.filter(isStarredScreen);
+      case "in-progress":
+        return screens.filter(isInProgressScreen);
+      case "queued":
+        return screens.filter(isQueuedScreen);
+      case "review":
+        return screens.filter(isToReviewScreen);
+      case "waiting":
+        return screens.filter(isWaitingScreen);
+      case "filed":
+        return screens.filter(isFiledScreen);
+      case "finished":
+        return screens.filter(isFinishedScreen);
+      case "workspace":
+        return screens.filter((s) => !s.archivedAt && s.workspace === route.workspace);
+      case "agent": {
+        const ag = liveAgents.find((a) => a.sessionId === route.sessionId);
+        return screens.filter((s) => !s.archivedAt && matchesLiveAgent(s, route.sessionId, ag));
+      }
+      case "stale":
+        return screens.filter((s) => !s.archivedAt && isStaleStatus(s.status));
+      case "archived":
+        return screens.filter((s) => Boolean(s.archivedAt));
+      case "decisions":
+      case "deferred":
+        return [];
+    }
+  }, [screens, route, liveAgents]);
+
+  // Active screen for Pane 3
+  const activeScreen = useMemo(() => {
+    if (route.kind === "decisions" || route.kind === "deferred") return null;
+    if (route.screenId) {
+      const exact = screens.find((s) => s.id === route.screenId);
+      if (exact) return exact;
+    }
+    // Auto-select top pending or most recent screen in current view
+    const sorted = [...listScreens].sort((a, b) => {
+      if (route.kind === "inbox" || route.kind === "workspace") {
+        const ap = a.status === "pending" ? 1 : 0;
+        const bp = b.status === "pending" ? 1 : 0;
+        if (ap !== bp) return bp - ap;
+      }
+      return b.updatedAt - a.updatedAt;
+    });
+    return sorted[0] ?? null;
+  }, [route, screens, listScreens]);
+
+  // Actions
+  const handleSelectScreen = useCallback(
+    (screen: ScreenRecord) => {
+      if (route.kind === "workspace") {
+        navigate(`/w/${encodeURIComponent(screen.workspace)}/${encodeURIComponent(screen.id)}`);
+      } else if (route.kind === "agent") {
+        navigate(`/agent/${encodeURIComponent(route.sessionId)}?s=${encodeURIComponent(screen.id)}`);
+      } else if (route.kind === "starred") {
+        navigate(`/starred?s=${encodeURIComponent(screen.id)}`);
+      } else if (route.kind === "in-progress") {
+        navigate(`/in-progress?s=${encodeURIComponent(screen.id)}`);
+      } else if (route.kind === "queued") {
+        navigate(`/queued?s=${encodeURIComponent(screen.id)}`);
+      } else if (route.kind === "review") {
+        navigate(`/review?s=${encodeURIComponent(screen.id)}`);
+      } else if (route.kind === "waiting") {
+        navigate(`/waiting?s=${encodeURIComponent(screen.id)}`);
+      } else if (route.kind === "filed") {
+        navigate(`/filed?s=${encodeURIComponent(screen.id)}`);
+      } else if (route.kind === "finished") {
+        navigate(`/finished?s=${encodeURIComponent(screen.id)}`);
+      } else if (route.kind === "archived") {
+        navigate(`/archived?s=${encodeURIComponent(screen.id)}`);
+      } else if (route.kind === "stale") {
+        navigate(`/stale?s=${encodeURIComponent(screen.id)}`);
+      } else {
+        navigate(`/inbox?s=${encodeURIComponent(screen.id)}`);
+      }
+    },
+    [route, navigate],
+  );
+
+  const handleSubmitAnswer = useCallback(
+    (screenId: string, response: ScreenResponse) => {
+      return wsRef.current?.sendAnswer(screenId, response) ?? false;
+    },
+    [],
+  );
+
+  const handleUpdateScreen = useCallback(
+    (screenId: string, patch: ScreenUpdatePatch) => {
+      return wsRef.current?.updateScreen(screenId, patch) ?? false;
+    },
+    [],
+  );
+
+  const handleBulkUpdate = useCallback(
+    (ids: string[], patch: ScreenUpdatePatch) => {
+      wsRef.current?.bulkUpdate(ids, patch);
+    },
+    [],
+  );
+
+  const handleArchiveToggle = useCallback((screen: ScreenRecord) => {
+    if (screen.archivedAt) {
+      wsRef.current?.unarchiveScreen(screen.id);
+    } else {
+      wsRef.current?.archiveScreen(screen.id);
+    }
+  }, []);
+
+  const handleToggleSound = useCallback(() => {
+    const next = !soundEnabled;
+    setSoundEnabled(next);
+    wsRef.current?.setSound(next);
+  }, [soundEnabled]);
+
+  const handleToggleTheme = useCallback(() => {
+    setTheme((prev) => (prev === "dark" ? "light" : "dark"));
+  }, []);
+
+  const sidebarActiveView: SidebarRouteKey = route.kind;
+  const listHeader = useMemo(() => {
+    switch (route.kind) {
+      case "inbox":
+        return { title: "Inbox", subtitle: "All active workspaces" };
+      case "starred":
+        return { title: "Starred", subtitle: "Screens with starred items" };
+      case "in-progress":
+        return { title: "In Progress", subtitle: "Screens with actively running items" };
+      case "queued":
+        return { title: "Queued", subtitle: "Items queued while no agent was listening" };
+      case "review":
+        return { title: "To Review", subtitle: "Completed by agent — awaiting review" };
+      case "waiting":
+        return { title: "Waiting", subtitle: "Delegated or blocked on someone else" };
+      case "filed":
+        return { title: "Filed", subtitle: "Done for now — kept for reference" };
+      case "finished":
+        return { title: "Finished", subtitle: "Recently completed & answered screens" };
+      case "workspace": {
+        const ws = workspaces.find((w) => w.slug === route.workspace);
+        return {
+          title: `#${route.workspace}`,
+          subtitle: ws?.repoPath,
+        };
+      }
+      case "agent": {
+        const ag = liveAgents.find((a) => a.sessionId === route.sessionId);
+        return {
+          title: ag ? `${ag.workspaceName} (${ag.displayName})` : `Agent ${route.sessionId.slice(0, 8)}`,
+          subtitle: ag?.cwd,
+        };
+      }
+      case "stale":
+        return { title: "Stale / Superseded", subtitle: "Superseded & dismissed screens" };
+      case "archived":
+        return { title: "Archived", subtitle: "Archived screens" };
+      case "decisions":
+        return { title: "Decisions", subtitle: undefined };
+      case "deferred":
+        return { title: "Deferred", subtitle: undefined };
+    }
+  }, [route, workspaces, liveAgents]);
+
+  return (
+    <TooltipProvider>
+      <div className="flex h-full w-full overflow-hidden bg-background text-foreground">
+        {/* Pane 1: Left Sidebar */}
+        <Sidebar
+          collapsed={sidebarCollapsed}
+          onToggleCollapse={() => setSidebarCollapsed((c) => !c)}
+          activeView={sidebarActiveView}
+          activeWorkspace={route.kind === "workspace" ? route.workspace : undefined}
+          activeAgentSessionId={route.kind === "agent" ? route.sessionId : undefined}
+          activeTag={activeTag}
+          onSelectTag={setActiveTag}
+          workspaces={workspaces}
+          liveAgents={liveAgents}
+          notifications={notifications}
+          onDismissNotification={(id) => {
+            setNotifications((prev) => prev.filter((n) => n.id !== id));
+            void dismissNotification(id);
+          }}
+          onClearNotifications={() => {
+            setNotifications([]);
+            void clearAllNotifications();
+          }}
+          tagCounts={tagCounts}
+          totalPendingCount={totalPendingCount}
+          starredCount={starredCount}
+          inProgressCount={inProgressCount}
+          queuedCount={queuedCount}
+          toReviewCount={toReviewCount}
+          waitingCount={waitingCount}
+          filedCount={filedCount}
+          finishedCount={finishedCount}
+          staleCount={staleCount}
+          archivedCount={archivedCount}
+          version={version}
+          theme={theme}
+          soundEnabled={soundEnabled}
+          wsStatus={wsStatus}
+          onToggleTheme={handleToggleTheme}
+          onToggleSound={handleToggleSound}
+          onOpenCommand={() => setCmdOpen(true)}
+          onOpenSweepDone={() => setSweepDoneOpen(true)}
+          onNavigate={navigate}
+        />
+
+        {/* Full-width Decisions / Deferred view OR 2-pane Triage + Canvas */}
+        {route.kind === "decisions" ? (
+          <DecisionsView workspaces={workspaces} userName={userName} onNavigate={navigate} />
+        ) : route.kind === "deferred" ? (
+          <DeferredView onNavigate={navigate} />
+        ) : (
+          <div className="relative flex min-w-0 flex-1 overflow-hidden">
+            {/* Pane 2: Middle Triage List */}
+            <ScreenList
+              title={listHeader.title}
+              subtitle={listHeader.subtitle}
+              activeWorkspace={route.kind === "workspace" ? route.workspace : undefined}
+              isGlobalView={route.kind !== "workspace"}
+              isArchivedView={route.kind === "archived"}
+              isStaleView={route.kind === "stale"}
+              isFinishedView={route.kind === "finished" || route.kind === "waiting" || route.kind === "filed"}
+              screens={listScreens}
+              workspaces={workspaces}
+              selectedScreenId={activeScreen?.id}
+              activeTag={activeTag}
+              onClearTag={() => setActiveTag(null)}
+              onSelectScreen={handleSelectScreen}
+              onBulkUpdate={handleBulkUpdate}
+              className={cn(
+                "lg:flex",
+                mobileListOpen
+                  ? "fixed inset-y-0 left-12 z-40 flex shadow-2xl bg-background"
+                  : "hidden",
+              )}
+            />
+
+            {mobileListOpen && (
+              <div
+                className="fixed inset-0 z-30 bg-black/40 lg:hidden"
+                onClick={() => setMobileListOpen(false)}
+              />
+            )}
+
+            {/* Pane 3: Active Palette Canvas */}
+            <main className="flex min-w-0 flex-1 flex-col overflow-hidden">
+              {/* Mobile list toggle bar */}
+              <div className="flex h-10 shrink-0 items-center justify-between border-b border-border px-3 lg:hidden">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  onClick={() => setMobileListOpen((o) => !o)}
+                >
+                  <PanelLeft className="size-3.5" />
+                  {listHeader.title} ({listScreens.length})
+                </Button>
+                {activeScreen && (
+                  <span className="truncate text-xs text-muted-foreground max-w-[55%]">
+                    {getScreenTitle(activeScreen)}
+                  </span>
+                )}
+              </div>
+
+              {activeScreen ? (
+                <ScreenView
+                  screen={activeScreen}
+                  workspaces={workspaces}
+                  theme={theme}
+                  userName={userName}
+                  pendingSwitchScreen={pendingSwitchScreen}
+                  onDismissSwitchToast={() => setPendingSwitchScreen(null)}
+                  onNavigate={navigate}
+                  onSubmitAnswer={handleSubmitAnswer}
+                  onUpdateScreen={handleUpdateScreen}
+                  onArchiveToggle={handleArchiveToggle}
+                  onDirtyChange={(dirty) => {
+                    isDirtyRef.current = dirty;
+                  }}
+                />
+              ) : (
+                <div className="flex flex-1 flex-col items-center justify-center p-8 text-center">
+                  <div className="flex size-12 items-center justify-center rounded-2xl border border-border bg-card shadow-xs">
+                    <Inbox className="size-5 text-muted-foreground" />
+                  </div>
+                  <h2 className="mt-4 text-sm font-semibold text-foreground">
+                    {route.kind === "archived"
+                      ? "No archived screens"
+                      : route.kind === "stale"
+                        ? "No stale or superseded screens"
+                        : route.kind === "workspace"
+                          ? `No screens in #${route.workspace}`
+                          : "Inbox zero"}
+                  </h2>
+                  <p className="mt-1 max-w-sm text-xs leading-relaxed text-muted-foreground">
+                    Run <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-[11px]">maistro ask</code> or{" "}
+                    <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-[11px]">maistro show</code> from any agent session and it will appear here live.
+                  </p>
+                </div>
+              )}
+            </main>
+          </div>
+        )}
+
+        {/* Sweep Done Modal */}
+        <SweepDoneModal
+          open={sweepDoneOpen}
+          onClose={() => setSweepDoneOpen(false)}
+          onConfirmDone={(ids) => {
+            wsRef.current?.bulkUpdate(ids, { status: "done" });
+          }}
+          onNavigate={navigate}
+        />
+
+        {/* Top-left live notification toasts */}
+        {liveToasts.length > 0 && (
+          <div className="pointer-events-none fixed left-4 top-4 z-50 flex w-80 flex-col gap-2">
+            {liveToasts.map((n) => {
+              const href = `/w/${encodeURIComponent(n.workspace)}/${encodeURIComponent(n.screenId)}`;
+              const dotClass =
+                n.kind === "created"
+                  ? "bg-amber-500"
+                  : n.kind === "review"
+                    ? "bg-purple-500"
+                    : n.kind === "done"
+                      ? "bg-emerald-500"
+                      : n.kind === "failed"
+                        ? "bg-rose-500"
+                        : n.kind === "reply"
+                          ? "bg-sky-500"
+                          : "bg-muted-foreground";
+              const dismissToast = () => {
+                const t = toastTimersRef.current.get(n.id);
+                if (t !== undefined) {
+                  window.clearTimeout(t);
+                  toastTimersRef.current.delete(n.id);
+                }
+                setLiveToasts((prev) => prev.filter((item) => item.id !== n.id));
+              };
+              return (
+                <div
+                  key={n.id}
+                  className="pointer-events-auto flex items-start gap-2.5 rounded-lg border border-border bg-background/95 p-3 shadow-lg backdrop-blur transition-all"
+                >
+                  <a
+                    href={href}
+                    onClick={(e) => {
+                      if (isModifiedClick(e)) return;
+                      e.preventDefault();
+                      dismissToast();
+                      navigate(href);
+                    }}
+                    className="flex min-w-0 flex-1 items-start gap-2 text-left"
+                  >
+                    <span className={cn("mt-1.5 size-2 shrink-0 rounded-full", dotClass)} />
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <div className="truncate text-xs font-semibold text-foreground">
+                        {n.title}
+                      </div>
+                      <p className="line-clamp-2 text-[11px] text-muted-foreground">
+                        {n.message}
+                      </p>
+                      <div className="flex items-center gap-1.5 text-[10px] text-muted-foreground/80">
+                        <span className="font-mono">#{n.workspace}</span>
+                        {n.author && (
+                          <>
+                            <span>·</span>
+                            <span>{n.author}</span>
+                          </>
+                        )}
+                        <span className="ml-auto font-medium text-primary">Open →</span>
+                      </div>
+                    </div>
+                  </a>
+                  <button
+                    type="button"
+                    onClick={dismissToast}
+                    aria-label="Dismiss toast"
+                    className="flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-accent hover:text-foreground cursor-pointer"
+                  >
+                    <X className="size-3" />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {/* Command Palette (Cmd+K) */}
+        <CommandPalette
+          open={cmdOpen}
+          onOpenChange={setCmdOpen}
+          workspaces={workspaces}
+          screens={screens}
+          onNavigate={navigate}
+        />
+      </div>
+    </TooltipProvider>
+  );
+}
+
+const rootEl = document.getElementById("root");
+if (rootEl) {
+  createRoot(rootEl).render(
+    <StrictMode>
+      <App />
+    </StrictMode>,
+  );
+}

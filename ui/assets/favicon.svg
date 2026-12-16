@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="o1-shaft" x1="10" y1="54" x2="46" y2="18" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#4F46E5"/>
+      <stop offset="100%" stop-color="#818CF8"/>
+    </linearGradient>
+    <linearGradient id="o1-star" x1="38" y1="6" x2="58" y2="26" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FDE047"/>
+      <stop offset="100%" stop-color="#F59E0B"/>
+    </linearGradient>
+  </defs>
+  <path d="M13 24C18 14 29 9 40 11" stroke="#6366F1" stroke-opacity="0.5" stroke-width="3" stroke-linecap="round"/>
+  <path d="M22 51C36 53 49 45 53 31" stroke="#6366F1" stroke-opacity="0.5" stroke-width="3" stroke-linecap="round"/>
+  <path d="M10 54L19 45" stroke="#4338CA" stroke-width="8" stroke-linecap="round"/>
+  <path d="M17.5 46.5L44.5 19.5" stroke="url(#o1-shaft)" stroke-width="4.5" stroke-linecap="round"/>
+  <path d="M47 5L50 13.5L58.5 16.5L50 19.5L47 28L44 19.5L35.5 16.5L44 13.5L47 5Z" fill="url(#o1-star)"/>
+</svg>

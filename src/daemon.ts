@@ -1,0 +1,2849 @@
+#!/usr/bin/env bun
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, watch, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { basename, join, resolve, sep } from "node:path";
+import type { ServerWebSocket } from "bun";
+import { getDefaultPort, getStateDir, loadConfig } from "./config.ts";
+import { buildOpenUiArgs, resolveNotificationOpenUrl } from "./open-ui.ts";
+import { PaletteStore } from "./store.ts";
+import {
+  slugifyWorkspace,
+  type ArtifactInput,
+  type AttachmentRef,
+  type ItemPriority,
+  type LiveAgentSession,
+  type PaletteBlock,
+  type PaletteSpec,
+  type PrInput,
+  type ScreenProvenance,
+  type ScreenRecord,
+  type ScreenResponse,
+  type ScreenUpdatePatch,
+  type StateBroadcast,
+  type ThreadMessage,
+} from "./types.ts";
+
+export const PALETTE_VERSION = "1.0.0";
+export const DEFAULT_PORT = getDefaultPort();
+const STARTED_AT = Date.now();
+const ATTACHMENTS_DIR =
+  DEFAULT_PORT === 4747
+    ? join(getStateDir(), "attachments")
+    : join(tmpdir(), `maistro-attachments-${DEFAULT_PORT}`);
+const ALLOWED_IMAGE_MIMES: Record<string, string> = {
+  "image/png": "png",
+  "image/jpeg": "jpg",
+  "image/jpg": "jpg",
+  "image/webp": "webp",
+  "image/gif": "gif",
+};
+const MAX_ATTACHMENT_BYTES = 15 * 1024 * 1024;
+
+function resolveBin(name: string, extraFallbacks: string[] = []): string | null {
+  const fromPath = Bun.which(name);
+  if (fromPath) return fromPath;
+  const candidates = [
+    join("/opt/homebrew/bin", name),
+    join("/usr/local/bin", name),
+    join(homedir(), ".local", "bin", name),
+    ...extraFallbacks,
+  ];
+  for (const p of candidates) {
+    if (existsSync(p)) return p;
+  }
+  return null;
+}
+
+function getTerminalNotifier(): string | null {
+  return resolveBin("terminal-notifier");
+}
+
+function getCmuxBin(): string | null {
+  return resolveBin("cmux", ["/Applications/cmux.app/Contents/Resources/bin/cmux"]);
+}
+
+async function runStandaloneQuestion(
+  screen: ScreenRecord,
+  itemId: string,
+  question: string,
+  replyId: string,
+  attachments?: AttachmentRef[],
+) {
+  const block = Array.isArray(screen.spec.blocks)
+    ? (screen.spec.blocks as PaletteBlock[]).find((b) => b.id === itemId)
+    : undefined;
+  const cwd = screen.repoPath || screen.provenance?.cwd || homedir();
+  const safeCwd = existsSync(cwd) ? cwd : homedir();
+
+  const { userName } = loadConfig();
+  const contextParts: string[] = [
+    `You are answering a quick inline question from ${userName} inside mAIstro.`,
+    `Workspace: #${screen.workspace}${screen.branch ? ` (branch: ${screen.branch})` : ""}`,
+    `Screen: ${screen.title}`,
+    `Item: ${block?.title || itemId}`,
+  ];
+  if (block?.summary || block?.description) {
+    contextParts.push(`Summary: ${String(block.summary || block.description)}`);
+  }
+  if ((block?.kind === "card" || block?.kind === "task") && block.file) {
+    contextParts.push(`Referenced file: ${block.file}`);
+  }
+  if ((block?.kind === "card" || block?.kind === "task") && block.details) {
+    contextParts.push(`Details:\n${block.details}`);
+  }
+  const prior = (screen.itemThreads?.[itemId] ?? []).filter((m) => m.id !== replyId && m.text.trim());
+  if (prior.length > 0) {
+    contextParts.push(
+      `Previous Q&A in this thread:\n${prior.map((m) => `${m.role === "user" ? userName : "Agent"}: ${m.text}`).join("\n")}`,
+    );
+  }
+  if (attachments && attachments.length > 0) {
+    contextParts.push(
+      `Attached image(s) (inspect with your image/file reading tool):\n${attachments.map((a) => `- ${a.path}`).join("\n")}`,
+    );
+  }
+  contextParts.push(
+    `\n${userName}'s question:\n${question}\n\nInstructions: Be concise, direct, and grounded in the repo/files in your working directory (read-only). Answer in crisp Markdown.`,
+  );
+  const fullPrompt = contextParts.join("\n");
+
+  const claudeBin = resolveBin("claude");
+  const codexBin = resolveBin("codex");
+
+  let cmd: string[] | null = null;
+  let author = "claude";
+  if (claudeBin) {
+    cmd = [claudeBin, "-p", fullPrompt, "--permission-mode", "plan", "--output-format", "text"];
+    author = "claude";
+  } else if (codexBin) {
+    cmd = [codexBin, "exec", "--sandbox", "read-only", fullPrompt];
+    author = "codex";
+  }
+
+  if (!cmd) {
+    store.upsertThreadReply(
+      screen.id,
+      itemId,
+      replyId,
+      "No local `claude` or `codex` CLI found to answer standalone questions.",
+      false,
+      "system",
+    );
+    broadcastState();
+    return;
+  }
+
+  try {
+    const proc = Bun.spawn(cmd, {
+      cwd: safeCwd,
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "pipe",
+      env: {
+        ...process.env,
+        PATH: `${join(homedir(), ".local", "bin")}:${join(homedir(), ".bun", "bin")}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin`,
+      },
+    });
+
+    const reader = proc.stdout.getReader();
+    const decoder = new TextDecoder();
+    let accumulated = "";
+    let lastBroadcast = 0;
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      const chunk = decoder.decode(value, { stream: true });
+      if (!chunk) continue;
+      accumulated += chunk;
+      const now = Date.now();
+      if (now - lastBroadcast > 120) {
+        lastBroadcast = now;
+        store.upsertThreadReply(screen.id, itemId, replyId, accumulated, true, author);
+        broadcastState();
+      }
+    }
+
+    const exitCode = await proc.exited;
+    const errText = await new Response(proc.stderr).text().catch(() => "");
+    const finalText = accumulated.trim() || (exitCode !== 0 ? `Error (exit ${exitCode}): ${errText.trim() || "failed to get answer"}` : "(No response)");
+    store.upsertThreadReply(screen.id, itemId, replyId, finalText, false, author);
+    store.addNotification({
+      kind: "reply",
+      screenId: screen.id,
+      workspace: screen.workspace,
+      title: screen.title,
+      message: `${author} replied on "${block?.title || itemId}"`,
+      author,
+    });
+    broadcastState();
+  } catch (err) {
+    store.upsertThreadReply(
+      screen.id,
+      itemId,
+      replyId,
+      `Failed to run Q&A: ${err instanceof Error ? err.message : String(err)}`,
+      false,
+      "system",
+    );
+    broadcastState();
+  }
+}
+const SOUND_ASK = "/System/Library/Sounds/Glass.aiff";
+const SOUND_SHOW = "/System/Library/Sounds/Pop.aiff";
+const UI_DIST_DIR = resolve(join(import.meta.dir, "..", "dist", "ui"));
+
+const FALLBACK_HTML = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>mAIstro v${PALETTE_VERSION}</title>
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, sans-serif; background: #0f1117; color: #e6edf3; display: grid; place-items: center; min-height: 100vh; margin: 0; }
+    main { max-width: 480px; padding: 24px 28px; border: 1px solid #2b313c; border-radius: 12px; background: #161b22; }
+    h1 { margin: 0 0 8px; font-size: 18px; }
+    p { margin: 0; color: #9aa4b2; line-height: 1.5; }
+    code { background: #21262d; padding: 2px 6px; border-radius: 5px; color: #79c0ff; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>mAIstro UI not built yet</h1>
+    <p>Run <code>bun run build:ui</code> in the mAIstro repo to build the browser app, then reload this page.</p>
+  </main>
+</body>
+</html>`;
+
+// Never die from terminal hangup or transient uncaught errors
+process.on("SIGHUP", () => {});
+process.on("uncaughtException", (err) => {
+  console.error("[maistro daemon] uncaughtException:", err);
+});
+process.on("unhandledRejection", (err) => {
+  console.error("[maistro daemon] unhandledRejection:", err);
+});
+
+const store = new PaletteStore(DEFAULT_PORT);
+
+function spawnQuiet(cmd: string[]) {
+  try {
+    const proc = Bun.spawn(cmd, { stdio: ["ignore", "ignore", "ignore"] });
+    proc.unref();
+  } catch (err) {
+    console.error(`[maistro daemon] spawn failed (${cmd[0]}):`, err);
+  }
+}
+
+let pendingBrowserChime: { screenId: string; workspace: string; mode: "ask" | "show"; at: number } | null = null;
+
+function notifyMac(record: ScreenRecord, url: string, playFallbackAudio: boolean) {
+  const title =
+    record.mode === "ask"
+      ? `⚡ mAIstro · ${record.workspace}`
+      : `mAIstro · ${record.workspace}`;
+  const heading = String(record.title || record.spec.title || "Palette updated");
+  const body = String(
+    record.spec.subtitle ||
+      record.spec.banner ||
+      (record.mode === "ask" ? "Click to review & respond in browser." : "Live agent board updated."),
+  );
+
+  // Fallback macOS sound only if no browser tab connects to play the in-browser Web Audio chime
+  if (store.getSoundEnabled() && playFallbackAudio) {
+    const soundFile = record.mode === "ask" ? SOUND_ASK : SOUND_SHOW;
+    const vol = record.mode === "ask" ? "0.45" : "0.3";
+    if (existsSync(soundFile)) {
+      spawnQuiet(["/usr/bin/afplay", "-v", vol, soundFile]);
+    }
+  }
+
+  // Native macOS Notification Center banner (clickable to open the exact screen URL)
+  const notifierBin = getTerminalNotifier();
+  if (notifierBin) {
+    spawnQuiet([
+      notifierBin,
+      "-title",
+      title,
+      "-subtitle",
+      heading,
+      "-message",
+      body,
+      "-open",
+      resolveNotificationOpenUrl(url),
+      "-group",
+      `maistro-${record.workspace}`,
+    ]);
+  } else if (existsSync("/usr/bin/osascript")) {
+    const escApple = (s: string) => s.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+    spawnQuiet([
+      "/usr/bin/osascript",
+      "-e",
+      `display notification "${escApple(body)}" with title "${escApple(title)}" subtitle "${escApple(heading)}"`,
+    ]);
+  }
+}
+
+interface WsData {
+  role: "browser" | "cli";
+  workspace: string;
+  screenId?: string;
+}
+
+const browserSockets = new Set<ServerWebSocket<WsData>>();
+const cliWaiters = new Map<string, Set<ServerWebSocket<WsData>>>();
+
+function attachWaiterStatus(screen: ScreenRecord): ScreenRecord {
+  const cmuxWsId = screen.provenance?.cmuxWorkspaceId;
+  const resolvedWsName = cmuxWsId ? cachedCmuxWorkspaceNames.get(cmuxWsId) : undefined;
+  return {
+    ...screen,
+    ...(resolvedWsName && screen.provenance && !screen.provenance.cmuxWorkspaceName
+      ? { provenance: { ...screen.provenance, cmuxWorkspaceName: resolvedWsName } }
+      : {}),
+    hasWaiter: (cliWaiters.get(screen.id)?.size ?? 0) > 0,
+  };
+}
+
+function getActiveWaiterIds(): Set<string> {
+  const active = new Set<string>();
+  for (const [id, set] of cliWaiters.entries()) {
+    if (set.size > 0) active.add(id);
+  }
+  return active;
+}
+
+function mergeProvenance(
+  rawProv: ScreenProvenance | undefined,
+  spec: PaletteSpec,
+): ScreenProvenance | undefined {
+  const merged: ScreenProvenance =
+    rawProv && typeof rawProv === "object" && !Array.isArray(rawProv) ? { ...rawProv } : {};
+  if (!merged.model && typeof spec.model === "string" && spec.model.trim()) {
+    merged.model = spec.model.trim();
+  }
+  if (!merged.effort && typeof spec.effort === "string" && spec.effort.trim()) {
+    merged.effort = spec.effort.trim();
+  }
+  if (!merged.harness && typeof spec.harness === "string" && spec.harness.trim()) {
+    merged.harness = spec.harness.trim();
+  }
+  const hasAny = Object.values(merged).some((v) => typeof v === "string" && v.trim().length > 0);
+  return hasAny ? merged : undefined;
+}
+
+function formatExecutePrompt(screen: ScreenRecord, response: ScreenResponse): string {
+  const blockTitles = new Map<string, string>();
+  const blocksById = new Map<string, PaletteBlock>();
+  if (Array.isArray(screen.spec.blocks)) {
+    for (const block of screen.spec.blocks as PaletteBlock[]) {
+      if (block && typeof block === "object" && typeof block.id === "string" && block.id) {
+        blockTitles.set(block.id, block.title?.trim() || block.id);
+        blocksById.set(block.id, block);
+      }
+    }
+  }
+
+  const lines: string[] = [
+    `mAIstro action (${response.action ?? "execute_selected"}) on "${screen.title}" [${screen.id}]:`,
+  ];
+
+  if (response.research) {
+    lines.push(`Research depth: ${response.research.depth}`);
+    if (response.research.skills.length > 0) {
+      lines.push(`Suggested skills to use: ${response.research.skills.map((s) => `/${s}`).join(", ")}`);
+    }
+    if (response.research.prompt.trim()) {
+      lines.push(`Research prompt: ${response.research.prompt.trim()}`);
+    }
+  }
+
+  if (response.review) {
+    lines.push(`Cross-model review: ${response.review.reviewer} (lens: ${response.review.lens})`);
+    if (response.review.skills.length > 0) {
+      lines.push(`Skills to use: ${response.review.skills.map((s) => `/${s}`).join(", ")}`);
+    }
+    if (response.review.prompt.trim()) {
+      lines.push(`Review prompt: ${response.review.prompt.trim()}`);
+    }
+  }
+
+  const selected = response.selectedItems ?? [];
+  if (selected.length > 0) {
+    lines.push("Selected items:");
+    for (const itemId of selected) {
+      const title = blockTitles.get(itemId);
+      const label = title && title !== itemId ? `${title} (${itemId})` : itemId;
+      const comment = response.comments?.[itemId]?.trim();
+      lines.push(comment ? `- ${label}: ${comment}` : `- ${label}`);
+
+      const block = blocksById.get(itemId);
+      if (block?.kind === "choice" && response.decisions?.[itemId]) {
+        const picked = response.decisions[itemId];
+        const vals = Array.isArray(picked) ? picked : [picked];
+        const optLabels = vals.map(
+          (v) => block.options.find((o) => o.value === v)?.label || String(v),
+        );
+        lines.push(`  Chosen: ${optLabels.join(", ")}`);
+      }
+      if (block?.kind === "checklist" && Array.isArray(response.checklists?.[itemId])) {
+        const checkedIds = response.checklists[itemId]!;
+        if (checkedIds.length > 0) {
+          lines.push("  Checked tasks to execute:");
+          for (const cid of checkedIds) {
+            const cItem = block.items.find((it) => it.id === cid);
+            lines.push(`    - ${cItem ? cItem.label : cid}`);
+          }
+        }
+      }
+      const itemImgs = response.attachments?.[itemId] ?? screen.itemAttachments?.[itemId] ?? [];
+      if (itemImgs.length > 0) {
+        lines.push(`  Attached image(s): ${itemImgs.map((a) => a.path).join(", ")}`);
+      }
+    }
+  }
+
+  const extraComments = Object.entries(response.comments ?? {}).filter(
+    ([key, val]) => Boolean(val?.trim()) && !selected.includes(key),
+  );
+  if (extraComments.length > 0) {
+    lines.push("Comments:");
+    for (const [key, val] of extraComments) {
+      const title = blockTitles.get(key);
+      const label = title && title !== key ? `${title} (${key})` : key;
+      lines.push(`- ${label}: ${val.trim()}`);
+    }
+  }
+
+  if (response.note?.trim()) {
+    lines.push(`Note: ${response.note.trim()}`);
+  }
+
+  if (screen.artifacts && screen.artifacts.length > 0) {
+    lines.push(
+      `Linked artifacts:\n${screen.artifacts.map((a) => `- ${a.title ? `${a.title}: ` : ""}${a.path}`).join("\n")}`,
+    );
+  }
+
+  const noteImgs = response.attachments?.["_note"] ?? screen.itemAttachments?.["_note"] ?? [];
+  if (noteImgs.length > 0) {
+    lines.push(`Attached note image(s): ${noteImgs.map((a) => a.path).join(", ")}`);
+  }
+
+  const itemArgs = selected.length > 0 ? ` ${selected.join(" ")}` : "";
+  lines.push("");
+  lines.push("When finished, update the stage in mAIstro (attach any created/updated docs or deliverables via --artifact <absPath>):");
+  lines.push(`- Ready for review (default for code/plan changes): maistro review ${screen.id}${itemArgs} --note "<brief summary>" [--artifact <absPath>]`);
+  lines.push(`- Fully done (no review needed): maistro done ${screen.id}${itemArgs} --note "<brief summary>" [--artifact <absPath>]`);
+  if (selected.length > 0) {
+    lines.push(`- Failed/blocked: maistro item-state ${screen.id} ${selected[0]} failed --note "<reason>"`);
+  }
+
+  return lines.join("\n");
+}
+
+function normalizeSubscription(raw?: string | null): string {
+  const trimmed = (raw ?? "").trim();
+  if (!trimmed || trimmed === "*") return "*";
+  return slugifyWorkspace(trimmed);
+}
+
+const UI_INDEX_PATH = join(UI_DIST_DIR, "index.html");
+
+function computeUiBuildHash(): string {
+  try {
+    if (!existsSync(UI_INDEX_PATH)) return "unbuilt";
+    const content = readFileSync(UI_INDEX_PATH, "utf8");
+    return Bun.hash(content).toString(36);
+  } catch {
+    return "unbuilt";
+  }
+}
+
+let currentUiBuildHash = computeUiBuildHash();
+let cachedLiveAgents: LiveAgentSession[] = [];
+let cachedCmuxWorkspaceNames = new Map<string, string>();
+let lastLiveAgentsSig = "";
+const synthesizedAgentFirstSeen = new Map<string, number>();
+
+interface TtyAgentInfo {
+  agent: string;
+  displayName: string;
+  pid: number;
+}
+
+function classifyCliAgentProcess(args: string): { agent: string; displayName: string } | null {
+  const trimmed = args.trim();
+  if (!trimmed) return null;
+  const tokens = trimmed.split(/\s+/);
+  const binPath = tokens[0] || "";
+  const base = binPath.split("/").pop()?.toLowerCase() || "";
+  const sub = (tokens[1] || "").toLowerCase();
+
+  if (base === "codex") {
+    if (sub === "app-server" || sub === "daemon") return null;
+    return { agent: "codex", displayName: "Codex" };
+  }
+  if (base === "claude") {
+    if (sub === "daemon" || sub === "bg-pty-host" || sub === "bg-spare") return null;
+    return { agent: "claude", displayName: "Claude" };
+  }
+  if (base === "agy" || base === "antigravity") {
+    return { agent: "antigravity", displayName: "Antigravity" };
+  }
+  if (base === "opencode") {
+    return { agent: "opencode", displayName: "OpenCode" };
+  }
+  if (base === "pi") {
+    return { agent: "pi", displayName: "Pi" };
+  }
+  return null;
+}
+
+function detectLiveAgentsByTty(): Map<string, TtyAgentInfo> {
+  const byTty = new Map<string, TtyAgentInfo>();
+  try {
+    const psRes = Bun.spawnSync(["/bin/ps", "-eo", "pid=,tty=,args="], {
+      timeout: 1500,
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    if (psRes.exitCode !== 0) return byTty;
+    for (const line of psRes.stdout.toString().split(/\r?\n/)) {
+      const m = line.match(/^\s*(\d+)\s+(\S+)\s+(.+)$/);
+      if (!m) continue;
+      const pid = Number(m[1]);
+      const tty = m[2]!.replace(/^\/dev\//, "");
+      if (!tty || tty === "??" || tty === "?") continue;
+      const info = classifyCliAgentProcess(m[3]!);
+      if (!info) continue;
+      byTty.set(tty, { ...info, pid });
+    }
+  } catch {}
+  return byTty;
+}
+
+function pollCmuxLiveAgents(): LiveAgentSession[] {
+  const cmuxBin = getCmuxBin();
+  if (!cmuxBin) return cachedLiveAgents;
+  try {
+    const cmuxEnv = { ...process.env, CMUX_QUIET: "1" };
+    const treeRes = Bun.spawnSync([cmuxBin, "tree", "--all", "--id-format", "both", "--json"], {
+      timeout: 2000,
+      stdout: "pipe",
+      stderr: "pipe",
+      env: cmuxEnv,
+    });
+    if (treeRes.exitCode !== 0) return cachedLiveAgents;
+
+    const tree = JSON.parse(treeRes.stdout.toString()) as {
+      windows?: Array<{
+        workspaces?: Array<{
+          id?: string;
+          title?: string;
+          selected?: boolean;
+          panes?: Array<{
+            surfaces?: Array<{
+              id?: string;
+              type?: string;
+              tty?: string | null;
+              title?: string;
+            }>;
+          }>;
+        }>;
+      }>;
+    };
+
+    const openWorkspaces = new Map<string, { name: string; selected: boolean }>();
+    const nextNameMap = new Map<string, string>();
+    const terminalSurfaces: Array<{
+      workspaceId: string;
+      workspaceName: string;
+      selected: boolean;
+      surfaceId: string;
+      tty: string;
+    }> = [];
+
+    for (const win of tree.windows ?? []) {
+      for (const ws of win.workspaces ?? []) {
+        if (!ws.id) continue;
+        const name = (ws.title || "Workspace").trim();
+        const selected = Boolean(ws.selected);
+        openWorkspaces.set(ws.id, { name, selected });
+        nextNameMap.set(ws.id, name);
+        for (const pane of ws.panes ?? []) {
+          for (const surf of pane.surfaces ?? []) {
+            if (!surf.id || surf.type !== "terminal" || !surf.tty) continue;
+            terminalSurfaces.push({
+              workspaceId: ws.id,
+              workspaceName: name,
+              selected,
+              surfaceId: surf.id,
+              tty: surf.tty.replace(/^\/dev\//, ""),
+            });
+          }
+        }
+      }
+    }
+    cachedCmuxWorkspaceNames = nextNameMap;
+
+    const bySurface = new Map<string, LiveAgentSession>();
+    const historicalBySurface = new Map<
+      string,
+      { sessionId: string; agent: string; cwd?: string; updatedAt: number }
+    >();
+
+    const sessRes = Bun.spawnSync([cmuxBin, "sessions", "list", "--json"], {
+      timeout: 2000,
+      stdout: "pipe",
+      stderr: "pipe",
+      env: cmuxEnv,
+    });
+    if (sessRes.exitCode === 0) {
+      const parsed = JSON.parse(sessRes.stdout.toString()) as {
+        sessions?: Array<{
+          session_id?: string;
+          agent?: string;
+          agent_display_name?: string;
+          agent_lifecycle?: string;
+          workspace_id?: string;
+          surface_id?: string;
+          cwd?: string;
+          stored_pid_exists?: boolean;
+          updated_at_unix?: number;
+        }>;
+      };
+
+      for (const s of parsed.sessions ?? []) {
+        if (!s.workspace_id || !s.session_id) continue;
+        const wsInfo = openWorkspaces.get(s.workspace_id);
+        if (!wsInfo) continue;
+
+        const updatedAt = typeof s.updated_at_unix === "number" ? Math.round(s.updated_at_unix * 1000) : Date.now();
+        const key = `${s.workspace_id}:${s.surface_id || "default"}`;
+
+        const prevHist = historicalBySurface.get(key);
+        if (!prevHist || prevHist.updatedAt < updatedAt) {
+          historicalBySurface.set(key, {
+            sessionId: s.session_id,
+            agent: s.agent || "agent",
+            cwd: s.cwd,
+            updatedAt,
+          });
+        }
+
+        if (s.stored_pid_exists === false) continue;
+
+        const prev = bySurface.get(key);
+        if (prev && prev.updatedAt >= updatedAt) continue;
+
+        bySurface.set(key, {
+          sessionId: s.session_id,
+          agent: s.agent || "agent",
+          displayName: s.agent_display_name || s.agent || "Agent",
+          lifecycle: s.agent_lifecycle,
+          workspaceId: s.workspace_id,
+          workspaceName: wsInfo.name,
+          surfaceId: s.surface_id,
+          cwd: s.cwd,
+          selected: wsInfo.selected,
+          updatedAt,
+        });
+      }
+    }
+
+    // Fallback: detect live CLI agent processes (e.g. codex, claude, newly-launched agy)
+    // directly by matching running TTY processes against cmux terminal surfaces.
+    const ttyAgents = detectLiveAgentsByTty();
+    const activeSynthesizedKeys = new Set<string>();
+    for (const surf of terminalSurfaces) {
+      const key = `${surf.workspaceId}:${surf.surfaceId}`;
+      if (bySurface.has(key)) continue;
+      const proc = ttyAgents.get(surf.tty);
+      if (!proc) continue;
+
+      activeSynthesizedKeys.add(key);
+      const hist = historicalBySurface.get(key);
+      const matchingHist = hist && hist.agent === proc.agent ? hist : undefined;
+      let firstSeen = synthesizedAgentFirstSeen.get(key);
+      if (!firstSeen) {
+        firstSeen = matchingHist?.updatedAt ?? Date.now();
+        synthesizedAgentFirstSeen.set(key, firstSeen);
+      }
+
+      bySurface.set(key, {
+        sessionId: matchingHist?.sessionId ?? `surface:${surf.surfaceId}`,
+        agent: proc.agent,
+        displayName: proc.displayName,
+        lifecycle: "running",
+        workspaceId: surf.workspaceId,
+        workspaceName: surf.workspaceName,
+        surfaceId: surf.surfaceId,
+        cwd: matchingHist?.cwd,
+        selected: surf.selected,
+        updatedAt: firstSeen,
+      });
+    }
+    for (const k of Array.from(synthesizedAgentFirstSeen.keys())) {
+      if (!activeSynthesizedKeys.has(k)) synthesizedAgentFirstSeen.delete(k);
+    }
+
+    const nextList = Array.from(bySurface.values()).sort(
+      (a, b) => (b.selected ? 1 : 0) - (a.selected ? 1 : 0) || b.updatedAt - a.updatedAt,
+    );
+    cachedLiveAgents = nextList;
+    return nextList;
+  } catch {
+    return cachedLiveAgents;
+  }
+}
+
+function liveAgentsSignature(agents: LiveAgentSession[]): string {
+  return JSON.stringify(
+    agents.map((a) => [a.sessionId, a.workspaceId, a.workspaceName, a.selected, a.lifecycle]),
+  );
+}
+
+function refreshLiveAgentsAndBroadcast() {
+  pollCmuxLiveAgents();
+  const sig = liveAgentsSignature(cachedLiveAgents);
+  if (sig !== lastLiveAgentsSig) {
+    lastLiveAgentsSig = sig;
+    broadcastState();
+  }
+}
+
+if (DEFAULT_PORT === 4747) {
+  pollCmuxLiveAgents();
+  lastLiveAgentsSig = liveAgentsSignature(cachedLiveAgents);
+
+  // React immediately when cmux agent hook session files update
+  const cmuxTermDir = join(homedir(), ".cmuxterm");
+  let cmuxWatchDebounce: ReturnType<typeof setTimeout> | null = null;
+  try {
+    if (existsSync(cmuxTermDir)) {
+      const cmuxWatcher = watch(cmuxTermDir, (_event, filename) => {
+        if (browserSockets.size === 0) return;
+        if (typeof filename === "string" && !filename.endsWith("-hook-sessions.json")) return;
+        if (cmuxWatchDebounce) clearTimeout(cmuxWatchDebounce);
+        cmuxWatchDebounce = setTimeout(() => {
+          cmuxWatchDebounce = null;
+          refreshLiveAgentsAndBroadcast();
+        }, 250);
+      });
+      cmuxWatcher.unref?.();
+    }
+  } catch {}
+
+  // Fallback poll for workspace renames / selection changes / closed workspaces
+  const cmuxTimer = setInterval(() => {
+    if (browserSockets.size === 0) return;
+    refreshLiveAgentsAndBroadcast();
+  }, 3_000);
+  cmuxTimer.unref?.();
+}
+
+function broadcastReload(hash: string) {
+  if (browserSockets.size === 0) return;
+  const payload = JSON.stringify({ type: "reload", uiBuildHash: hash });
+  for (const ws of browserSockets) {
+    try {
+      ws.send(payload);
+    } catch {}
+  }
+}
+
+// Watch dist/ui for rebuilds so open browser tabs hot-reload automatically
+let reloadDebounce: ReturnType<typeof setTimeout> | null = null;
+try {
+  if (existsSync(UI_DIST_DIR)) {
+    const watcher = watch(UI_DIST_DIR, () => {
+      if (reloadDebounce) clearTimeout(reloadDebounce);
+      reloadDebounce = setTimeout(() => {
+        const nextHash = computeUiBuildHash();
+        if (nextHash !== "unbuilt" && nextHash !== currentUiBuildHash) {
+          currentUiBuildHash = nextHash;
+          broadcastReload(nextHash);
+        }
+      }, 120);
+    });
+    watcher.unref?.();
+  }
+} catch {}
+
+function buildStatePayload(
+  focusId?: string,
+  focusWorkspace?: string,
+  chimeMode?: "ask" | "show",
+): StateBroadcast {
+  const payload: StateBroadcast = {
+    type: "state",
+    version: PALETTE_VERSION,
+    userName: loadConfig().userName,
+    uiBuildHash: currentUiBuildHash,
+    screens: store.listScreens({ includeArchived: true, limit: 200, order: "asc" }).map(attachWaiterStatus),
+    workspaces: store.listWorkspaces(false),
+    liveAgents: cachedLiveAgents,
+    notifications: store.listNotifications(40),
+    soundEnabled: store.getSoundEnabled(),
+  };
+  if (focusId) payload.focusId = focusId;
+  if (focusWorkspace) payload.focusWorkspace = focusWorkspace;
+  if (chimeMode) payload.chimeMode = chimeMode;
+  return payload;
+}
+
+function broadcastState(focusId?: string, focusWorkspace?: string, chimeMode?: "ask" | "show") {
+  if (browserSockets.size === 0) return;
+  const basePayload = JSON.stringify(buildStatePayload());
+  const focusedPayload =
+    focusId && focusWorkspace
+      ? JSON.stringify(buildStatePayload(focusId, focusWorkspace, chimeMode))
+      : basePayload;
+
+  for (const ws of browserSockets) {
+    const matches = Boolean(
+      focusId && focusWorkspace && (ws.data.workspace === "*" || ws.data.workspace === focusWorkspace),
+    );
+    try {
+      ws.send(matches ? focusedPayload : basePayload);
+    } catch {}
+  }
+}
+
+function serveStaticAsset(pathname: string): Response | null {
+  if (pathname === "/" || pathname.startsWith("/api/") || pathname === "/ws") return null;
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(pathname);
+  } catch {
+    return null;
+  }
+  const rel = decoded.replace(/^\/+/, "");
+  if (!rel) return null;
+
+  const candidate = resolve(UI_DIST_DIR, rel);
+  if (candidate !== UI_DIST_DIR && !candidate.startsWith(UI_DIST_DIR + sep)) {
+    return null;
+  }
+
+  try {
+    if (existsSync(candidate) && statSync(candidate).isFile()) {
+      return new Response(Bun.file(candidate), {
+        headers: { "Cache-Control": "no-store" },
+      });
+    }
+  } catch {}
+
+  return null;
+}
+
+function serveSpaIndex(): Response {
+  const indexPath = join(UI_DIST_DIR, "index.html");
+  if (existsSync(indexPath)) {
+    return new Response(Bun.file(indexPath), {
+      headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" },
+    });
+  }
+  return new Response(FALLBACK_HTML, {
+    headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" },
+  });
+}
+
+function parseBoolParam(raw: string | null): boolean {
+  return raw === "1" || raw === "true";
+}
+
+function parseLimitParam(raw: string | null): number | undefined {
+  if (!raw) return undefined;
+  const n = Number(raw);
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : undefined;
+}
+
+let server: ReturnType<typeof Bun.serve<WsData>>;
+try {
+  server = Bun.serve<WsData>({
+    hostname: "127.0.0.1",
+    port: DEFAULT_PORT,
+    async fetch(req, srv) {
+      const url = new URL(req.url);
+      const { pathname } = url;
+
+      if (pathname === "/ws") {
+        const role = url.searchParams.get("role") === "cli" ? "cli" : "browser";
+        const workspace = normalizeSubscription(url.searchParams.get("workspace"));
+        const screenId = url.searchParams.get("screenId") || undefined;
+        if (srv.upgrade(req, { data: { role, workspace, screenId } })) return undefined;
+        return new Response("WebSocket upgrade failed", { status: 400 });
+      }
+
+      if (req.method === "GET" && pathname === "/api/status") {
+        const counts = store.getCounts();
+        return Response.json({
+          ok: true,
+          version: PALETTE_VERSION,
+          userName: loadConfig().userName,
+          pid: process.pid,
+          uptimeMs: Date.now() - STARTED_AT,
+          port: srv.port,
+          url: `http://127.0.0.1:${srv.port}`,
+          browserClients: browserSockets.size,
+          ...counts,
+          persisted: store.persisted,
+        });
+      }
+
+      if (req.method === "POST" && pathname === "/api/reload") {
+        currentUiBuildHash = computeUiBuildHash();
+        broadcastReload(currentUiBuildHash);
+        return Response.json({ ok: true, uiBuildHash: currentUiBuildHash, notified: browserSockets.size });
+      }
+
+      if (req.method === "POST" && pathname === "/api/stop") {
+        setTimeout(() => {
+          srv.stop(true);
+          try {
+            store.close();
+          } catch {}
+          process.exit(0);
+        }, 50);
+        return Response.json({ ok: true, stopping: true });
+      }
+
+      if (req.method === "GET" && pathname === "/api/skills/suggest") {
+        const q = (url.searchParams.get("q") || "").toLowerCase();
+        const mode = (url.searchParams.get("mode") || "research").toLowerCase();
+        const repoPath = url.searchParams.get("repoPath")?.trim();
+        const home = homedir();
+
+        interface SkillMeta {
+          name: string;
+          description: string;
+          source: string;
+        }
+
+        const cfg = loadConfig();
+        const scanDirs: Array<{ dir: string; source: string }> = [
+          { dir: join(home, ".agents", "skills"), source: "agents" },
+          { dir: join(home, ".claude", "skills"), source: "claude" },
+          { dir: join(home, ".codex", "skills"), source: "codex" },
+        ];
+        if (repoPath) {
+          scanDirs.unshift({ dir: join(repoPath, ".agents", "skills"), source: "project" });
+        }
+        for (const extra of cfg.extraSkillDirs) {
+          const resolvedExtra = resolve(extra.replace(/^~(?=$|\/)/, home));
+          if (!existsSync(resolvedExtra)) continue;
+          if (resolvedExtra.endsWith("/plugins")) {
+            try {
+              for (const entry of readdirSync(resolvedExtra, { withFileTypes: true })) {
+                if (!entry.isDirectory()) continue;
+                const skillsDir = join(resolvedExtra, entry.name, "skills");
+                if (existsSync(skillsDir)) {
+                  scanDirs.push({ dir: skillsDir, source: entry.name });
+                }
+              }
+            } catch {}
+          } else {
+            scanDirs.push({ dir: resolvedExtra, source: basename(resolvedExtra) || "extra" });
+          }
+        }
+
+        const skillsMap = new Map<string, SkillMeta>();
+        for (const { dir, source } of scanDirs) {
+          if (!existsSync(dir)) continue;
+          try {
+            for (const entry of readdirSync(dir, { withFileTypes: true })) {
+              if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
+              const skillFile = join(dir, entry.name, "SKILL.md");
+              if (!existsSync(skillFile)) continue;
+              const raw = readFileSync(skillFile, "utf8").slice(0, 1200);
+              const fmMatch = raw.match(/^---\s*\n([\s\S]*?)\n---/);
+              let name = entry.name;
+              let description = "";
+              if (fmMatch?.[1]) {
+                const nMatch = fmMatch[1].match(/^name:\s*(.+)$/m);
+                if (nMatch?.[1]) name = nMatch[1].trim().replace(/^["']|["']$/g, "");
+                const dMatch = fmMatch[1].match(/^description:\s*(.+)$/m);
+                if (dMatch?.[1]) description = dMatch[1].trim().replace(/^["']|["']$/g, "");
+              }
+              if (!skillsMap.has(name)) {
+                skillsMap.set(name, { name, description, source });
+              }
+            }
+          } catch {}
+        }
+
+        const stopWords = new Set([
+          "the", "and", "for", "with", "that", "this", "from", "into", "your", "have",
+          "will", "can", "are", "was", "not", "all", "any", "item", "using", "about",
+        ]);
+        const tokens = q
+          .split(/[^a-z0-9]+/)
+          .filter((t) => t.length >= 3 && !stopWords.has(t));
+
+        const researchBoost = new Set([
+          "ce-explain", "ce-pov", "ce-brainstorm", "ce-ideate", "ce-debug",
+          "ce-doc-review", "ce-code-review", "ce-plan", "ce-bakeoff",
+        ]);
+        const reviewBoost = new Set([
+          "delegate-claude", "delegate-codex", "ce-code-review", "ce-doc-review",
+          "ce-pov", "ce-bakeoff", "ce-simplify-code", "audit-flow", "design-conventions",
+        ]);
+        const activeBoost = mode === "review" ? reviewBoost : researchBoost;
+
+        const scored = Array.from(skillsMap.values()).map((s) => {
+          const hay = `${s.name} ${s.description}`.toLowerCase();
+          let score = 0;
+          for (const tok of tokens) {
+            if (s.name.toLowerCase().includes(tok)) score += 5;
+            else if (hay.includes(tok)) score += 2;
+          }
+          if (activeBoost.has(s.name)) score += mode === "review" ? 6 : 3;
+          if (s.source === "project") score += 2;
+          return { ...s, score };
+        });
+
+        scored.sort((a, b) => b.score - a.score || a.name.localeCompare(b.name));
+        const suggested = scored.slice(0, 8).map(({ score: _s, ...rest }) => rest);
+        const all = Array.from(skillsMap.values()).sort((a, b) => a.name.localeCompare(b.name));
+        return Response.json({ ok: true, suggested, all });
+      }
+
+      if (req.method === "GET" && pathname === "/api/skill-targets") {
+        const repoPath = url.searchParams.get("repoPath")?.trim();
+        const home = homedir();
+        const targets: Array<{ label: string; path: string; kind: "project" | "global" | "marketplace" | "custom" }> = [];
+        const seen = new Set<string>();
+        const addTarget = (label: string, path: string, kind: "project" | "global" | "marketplace" | "custom") => {
+          const clean = resolve(path.replace(/^~(?=$|\/)/, home));
+          if (seen.has(clean)) return;
+          seen.add(clean);
+          targets.push({ label, path: clean, kind });
+        };
+
+        if (repoPath) {
+          addTarget(`Project local (${repoPath.split("/").pop() || "repo"})`, join(repoPath, ".agents", "skills"), "project");
+        }
+        addTarget("Global skills (~/.agents/skills)", join(home, ".agents", "skills"), "global");
+
+        const cfg = loadConfig();
+        for (const extra of cfg.extraSkillDirs) {
+          const resolvedExtra = resolve(extra.replace(/^~(?=$|\/)/, home));
+          if (!existsSync(resolvedExtra)) continue;
+          if (resolvedExtra.endsWith("/plugins")) {
+            const parentName = basename(resolve(resolvedExtra, "..")) || "plugins";
+            try {
+              for (const entry of readdirSync(resolvedExtra, { withFileTypes: true })) {
+                if (!entry.isDirectory()) continue;
+                const skillsDir = join(resolvedExtra, entry.name, "skills");
+                if (existsSync(skillsDir)) {
+                  addTarget(`${parentName} / ${entry.name}`, skillsDir, "marketplace");
+                }
+              }
+            } catch {}
+          } else {
+            addTarget(`Configured (${resolvedExtra.split("/").slice(-2).join("/")})`, resolvedExtra, "marketplace");
+          }
+        }
+
+        const customSaved = store.getSetting("custom_skill_targets");
+        if (customSaved) {
+          try {
+            const parsed = JSON.parse(customSaved) as unknown;
+            if (Array.isArray(parsed)) {
+              for (const p of parsed) {
+                if (typeof p === "string" && p.trim()) {
+                  addTarget(`Custom (${p.split("/").slice(-2).join("/")})`, p.trim(), "custom");
+                }
+              }
+            }
+          } catch {}
+        }
+
+        return Response.json({ ok: true, targets });
+      }
+
+      if (req.method === "POST" && pathname === "/api/skills/create") {
+        let body: {
+          name?: string;
+          description?: string;
+          targetDir?: string;
+          body?: string;
+          screenId?: string;
+          itemId?: string;
+          overwrite?: boolean;
+        };
+        try {
+          body = (await req.json()) as typeof body;
+        } catch {
+          return Response.json({ ok: false, error: "Invalid JSON body" }, { status: 400 });
+        }
+        const slug = String(body.name || "")
+          .trim()
+          .toLowerCase()
+          .replace(/[^a-z0-9-]+/g, "-")
+          .replace(/^-+|-+$/g, "");
+        if (!slug) {
+          return Response.json({ ok: false, error: "Invalid skill name" }, { status: 400 });
+        }
+        const rawDir = String(body.targetDir || "").trim();
+        if (!rawDir) {
+          return Response.json({ ok: false, error: "Missing targetDir" }, { status: 400 });
+        }
+        const resolvedBase = resolve(rawDir.replace(/^~(?=$|\/)/, homedir()));
+        const skillDir = join(resolvedBase, slug);
+        const skillPath = join(skillDir, "SKILL.md");
+        if (existsSync(skillPath) && !body.overwrite) {
+          return Response.json(
+            { ok: false, error: `Skill already exists at ${skillPath}` },
+            { status: 409 },
+          );
+        }
+
+        const desc = String(body.description || slug).replace(/\r?\n/g, " ").trim();
+        const mdBody = String(body.body || "").trim();
+        const skillContent = [
+          "---",
+          `name: ${slug}`,
+          "version: 1.0.0",
+          `description: ${desc}`,
+          "---",
+          "",
+          `# ${slug}`,
+          "",
+          mdBody || "Add instructions and deterministic scripts for this skill.",
+          "",
+        ].join("\n");
+
+        try {
+          mkdirSync(join(skillDir, "references"), { recursive: true });
+          writeFileSync(skillPath, skillContent, "utf8");
+        } catch (err) {
+          return Response.json(
+            { ok: false, error: err instanceof Error ? err.message : "Failed to write SKILL.md" },
+            { status: 500 },
+          );
+        }
+
+        const cfg = loadConfig();
+        const extraResolved = cfg.extraSkillDirs.map((d) => resolve(d.replace(/^~(?=$|\/)/, homedir())));
+        const knownStandard =
+          resolvedBase.endsWith("/.agents/skills") ||
+          extraResolved.some((d) => resolvedBase === d || resolvedBase.startsWith(`${d}/`));
+        if (!knownStandard) {
+          const prev = store.getSetting("custom_skill_targets");
+          let list: string[] = [];
+          try {
+            const parsed = prev ? (JSON.parse(prev) as unknown) : [];
+            if (Array.isArray(parsed)) list = parsed.filter((x): x is string => typeof x === "string");
+          } catch {}
+          if (!list.includes(resolvedBase)) {
+            list.unshift(resolvedBase);
+            store.setSetting("custom_skill_targets", JSON.stringify(list.slice(0, 10)));
+          }
+        }
+
+        if (body.screenId && body.itemId) {
+          store.updateScreen(body.screenId, {
+            itemStates: {
+              [body.itemId]: {
+                state: "done",
+                updatedAt: Date.now(),
+                summary: `Created skill ${slug}`,
+              },
+            },
+          });
+          broadcastState();
+        }
+
+        return Response.json({ ok: true, slug, skillPath, targetDir: resolvedBase });
+      }
+
+      if (req.method === "GET" && pathname === "/api/deferred") {
+        const roots = new Set<string>();
+        roots.add(getStateDir());
+        for (const ws of store.listWorkspaces(true)) {
+          if (ws.repoPath && existsSync(ws.repoPath)) roots.add(ws.repoPath);
+        }
+        for (const s of store.listScreens({ includeArchived: true, limit: 200 })) {
+          if (s.repoPath && existsSync(s.repoPath)) roots.add(s.repoPath);
+          if (s.provenance?.cwd && existsSync(s.provenance.cwd)) roots.add(s.provenance.cwd);
+        }
+
+        const prioOrder: Record<string, number> = { p0: 0, p1: 1, p2: 2, p3: 3 };
+        const items: Array<{
+          filePath: string;
+          title: string;
+          workspace: string;
+          screenId?: string;
+          itemId?: string;
+          priority: string;
+          deferredAt?: string;
+          body: string;
+        }> = [];
+        const seenFiles = new Set<string>();
+
+        for (const root of roots) {
+          for (const folder of [".maistro/deferred"]) {
+            const dir = join(root, folder);
+            if (!existsSync(dir)) continue;
+            try {
+              for (const entry of readdirSync(dir, { withFileTypes: true })) {
+                if (!entry.isFile() || !entry.name.endsWith(".md")) continue;
+                const fp = resolve(join(dir, entry.name));
+                if (seenFiles.has(fp)) continue;
+                seenFiles.add(fp);
+                const raw = readFileSync(fp, "utf8");
+                const fmMatch = raw.match(/^---\s*\n([\s\S]*?)\n---\s*\n?([\s\S]*)$/);
+                const fm = fmMatch?.[1] ?? "";
+                const body = (fmMatch?.[2] ?? raw).trim();
+                const getField = (k: string) => {
+                  const m = fm.match(new RegExp(`^${k}:\\s*(.+)$`, "m"));
+                  return m?.[1]?.trim().replace(/^["']|["']$/g, "");
+                };
+                items.push({
+                  filePath: fp,
+                  title: getField("title") || entry.name.replace(/\.md$/, ""),
+                  workspace: getField("workspace") || root.split("/").pop() || "general",
+                  screenId: getField("screen_id"),
+                  itemId: getField("item_id"),
+                  priority: getField("priority") || "none",
+                  deferredAt: getField("deferred_at"),
+                  body,
+                });
+              }
+            } catch {}
+          }
+        }
+
+        items.sort((a, b) => {
+          const ar = prioOrder[a.priority.toLowerCase()] ?? 99;
+          const br = prioOrder[b.priority.toLowerCase()] ?? 99;
+          if (ar !== br) return ar - br;
+          return (Date.parse(b.deferredAt || "") || 0) - (Date.parse(a.deferredAt || "") || 0);
+        });
+        return Response.json({ ok: true, items });
+      }
+
+      if (req.method === "POST" && pathname === "/api/deferred/delete") {
+        let body: { filePath?: string } = {};
+        try {
+          body = (await req.json()) as typeof body;
+        } catch {
+          return Response.json({ ok: false, error: "Invalid JSON body" }, { status: 400 });
+        }
+        const fp = body.filePath ? resolve(body.filePath) : "";
+        if (
+          !fp ||
+          !fp.endsWith(".md") ||
+          !fp.includes("/.maistro/deferred/")
+        ) {
+          return Response.json({ ok: false, error: "Invalid deferred file path" }, { status: 400 });
+        }
+        if (existsSync(fp)) {
+          Bun.spawnSync(["/usr/bin/env", "trash", fp], { stdout: "ignore", stderr: "ignore" });
+        }
+        return Response.json({ ok: true });
+      }
+
+      if (req.method === "GET" && pathname === "/api/live-agents") {
+        const agents = pollCmuxLiveAgents();
+        return Response.json({ ok: true, agents });
+      }
+
+      if (req.method === "POST" && pathname === "/api/cmux/focus") {
+        let body: { workspaceId?: string; panelId?: string } = {};
+        try {
+          body = (await req.json()) as typeof body;
+        } catch {
+          return Response.json({ ok: false, error: "Invalid JSON body" }, { status: 400 });
+        }
+        const wsId = body.workspaceId?.trim();
+        const panelId = body.panelId?.trim();
+        if (!wsId && !panelId) {
+          return Response.json({ ok: false, error: "Missing workspaceId or panelId" }, { status: 400 });
+        }
+        const cmuxBin = getCmuxBin();
+        if (!cmuxBin) {
+          return Response.json({ ok: false, error: "cmux CLI not found" }, { status: 400 });
+        }
+        const cmuxEnv = { ...process.env, CMUX_QUIET: "1" };
+        if (wsId) {
+          const res = Bun.spawnSync([cmuxBin, "workspace", "select", wsId], {
+            timeout: 3000,
+            stdout: "pipe",
+            stderr: "pipe",
+            env: cmuxEnv,
+          });
+          if (res.exitCode !== 0) {
+            return Response.json(
+              { ok: false, error: res.stderr.toString().trim() || `cmux workspace select exited ${res.exitCode}` },
+              { status: 400 },
+            );
+          }
+        }
+        if (panelId) {
+          const args = [cmuxBin, "focus-panel", "--panel", panelId];
+          if (wsId) args.push("--workspace", wsId);
+          Bun.spawnSync(args, { timeout: 3000, stdout: "pipe", stderr: "pipe", env: cmuxEnv });
+        }
+        return Response.json({ ok: true });
+      }
+
+      if (req.method === "GET" && pathname === "/api/workspaces") {
+        const includeArchived = parseBoolParam(url.searchParams.get("archived"));
+        return Response.json({
+          ok: true,
+          workspaces: store.listWorkspaces(includeArchived),
+        });
+      }
+
+      if (req.method === "GET" && pathname === "/api/screens") {
+        const workspace = url.searchParams.get("workspace") || undefined;
+        const status = url.searchParams.get("status") || undefined;
+        const tag = url.searchParams.get("tag") || undefined;
+        const undelivered = parseBoolParam(url.searchParams.get("undelivered"));
+        const includeArchived = parseBoolParam(url.searchParams.get("archived"));
+        const limit = parseLimitParam(url.searchParams.get("limit"));
+        const orderParam = url.searchParams.get("order");
+        const order = orderParam === "asc" ? "asc" : "desc";
+        return Response.json({
+          ok: true,
+          screens: store
+            .listScreens({
+              workspace,
+              status,
+              tag,
+              undelivered,
+              includeArchived,
+              limit,
+              order,
+            })
+            .map(attachWaiterStatus),
+        });
+      }
+
+      if (req.method === "POST" && pathname === "/api/screens") {
+        let body: {
+          mode?: "ask" | "show";
+          spec?: PaletteSpec;
+          workspace?: string;
+          repoPath?: string;
+          branch?: string;
+          tag?: string;
+          priority?: ItemPriority;
+          artifacts?: ArtifactInput[];
+          prs?: PrInput[];
+          provenance?: ScreenProvenance;
+          open?: boolean;
+          silent?: boolean;
+        };
+        try {
+          body = (await req.json()) as typeof body;
+        } catch {
+          return Response.json({ ok: false, error: "Invalid JSON body" }, { status: 400 });
+        }
+        if (!body || typeof body.spec !== "object" || body.spec === null || Array.isArray(body.spec)) {
+          return Response.json({ ok: false, error: "Missing spec object" }, { status: 400 });
+        }
+
+        const mode = body.mode === "show" ? "show" : "ask";
+        const workspace = slugifyWorkspace(
+          body.workspace || (typeof body.spec.workspace === "string" ? body.spec.workspace : undefined),
+        );
+        const provenance = mergeProvenance(body.provenance, body.spec);
+        const record = store.createScreen({
+          mode,
+          spec: body.spec,
+          workspace,
+          repoPath: body.repoPath,
+          branch: body.branch,
+          tag: body.tag,
+          priority: body.priority,
+          artifacts: body.artifacts,
+          prs: body.prs,
+          provenance,
+        });
+
+        const pageUrl = `http://127.0.0.1:${srv.port}/w/${record.workspace}/${record.id}`;
+        const anyBrowserOpen = browserSockets.size > 0;
+        let reusedTab = false;
+        for (const ws of browserSockets) {
+          if (ws.data.workspace === "*" || ws.data.workspace === record.workspace) {
+            reusedTab = true;
+            break;
+          }
+        }
+
+        store.addNotification({
+          kind: "created",
+          screenId: record.id,
+          workspace: record.workspace,
+          title: record.title,
+          message:
+            record.mode === "ask"
+              ? "New decision screen waiting"
+              : "New board posted",
+          author: record.provenance?.harness || record.provenance?.model,
+        });
+
+        if (!body.silent) {
+          if (anyBrowserOpen) {
+            pendingBrowserChime = null;
+          } else {
+            pendingBrowserChime = {
+              screenId: record.id,
+              workspace: record.workspace,
+              mode: record.mode,
+              at: Date.now(),
+            };
+          }
+        }
+
+        broadcastState(record.id, record.workspace, body.silent ? undefined : record.mode);
+
+        // Only open a new window/tab if mAIstro is not already open in any client.
+        if (!anyBrowserOpen && (!body.silent || body.open)) {
+          spawnQuiet(["/usr/bin/open", ...buildOpenUiArgs(pageUrl)]);
+        }
+
+        if (!body.silent) {
+          notifyMac(record, pageUrl, false);
+          setTimeout(() => {
+            if (pendingBrowserChime?.screenId === record.id && store.getSoundEnabled()) {
+              pendingBrowserChime = null;
+              const soundFile = mode === "ask" ? SOUND_ASK : SOUND_SHOW;
+              if (existsSync(soundFile)) {
+                spawnQuiet(["/usr/bin/afplay", "-v", "0.45", soundFile]);
+              }
+            }
+          }, 1800);
+        }
+
+        return Response.json({
+          ok: true,
+          id: record.id,
+          workspace: record.workspace,
+          url: pageUrl,
+          reusedTab,
+        });
+      }
+
+      if (req.method === "POST" && pathname === "/api/screens/bulk") {
+        let body: { ids?: string[]; patch?: ScreenUpdatePatch };
+        try {
+          body = (await req.json()) as typeof body;
+        } catch {
+          return Response.json({ ok: false, error: "Invalid JSON body" }, { status: 400 });
+        }
+        if (
+          !body ||
+          !Array.isArray(body.ids) ||
+          !body.patch ||
+          typeof body.patch !== "object" ||
+          Array.isArray(body.patch)
+        ) {
+          return Response.json({ ok: false, error: "Expected { ids: string[], patch: object }" }, { status: 400 });
+        }
+        const records = store.bulkUpdateScreens(body.ids, body.patch);
+        broadcastState();
+        return Response.json({ ok: true, updated: records.length, screens: records.map(attachWaiterStatus) });
+      }
+
+      if (req.method === "POST" && pathname === "/api/screens/prune-stale") {
+        let body: { minAgeMs?: number; workspace?: string } = {};
+        try {
+          const text = await req.text();
+          if (text.trim()) {
+            body = JSON.parse(text) as typeof body;
+          }
+        } catch {
+          return Response.json({ ok: false, error: "Invalid JSON body" }, { status: 400 });
+        }
+        const minAgeMs =
+          typeof body?.minAgeMs === "number" && Number.isFinite(body.minAgeMs) && body.minAgeMs >= 0
+            ? body.minAgeMs
+            : 15_000;
+        const workspace = typeof body?.workspace === "string" ? body.workspace : undefined;
+        const ids = store.pruneStalePending(getActiveWaiterIds(), { minAgeMs, workspace });
+        if (ids.length > 0) broadcastState();
+        return Response.json({ ok: true, pruned: ids.length, ids });
+      }
+
+      if (req.method === "POST" && pathname === "/api/screens/sweep-done") {
+        const activeWaiters = getActiveWaiterIds();
+        const liveAgents = pollCmuxLiveAgents();
+        const liveSurfaceIds = new Set(liveAgents.map((a) => a.surfaceId).filter(Boolean));
+        const liveSessionIds = new Set(liveAgents.map((a) => a.sessionId).filter(Boolean));
+        const allScreens = store.listScreens({ includeArchived: false, limit: 250, order: "desc" });
+        const now = Date.now();
+
+        const candidates: Array<{
+          screenId: string;
+          workspace: string;
+          title: string;
+          status: string;
+          confidence: "high" | "medium";
+          reasons: string[];
+          updatedAt: number;
+        }> = [];
+
+        for (const s of allScreens) {
+          if (s.archivedAt) continue;
+          if (s.status === "done" || s.status === "dismissed" || s.status === "superseded") continue;
+
+          const reasons: string[] = [];
+          let confidence: "high" | "medium" = "medium";
+          const hasWaiter = activeWaiters.has(s.id);
+          const blocks = Array.isArray(s.spec.blocks) ? (s.spec.blocks as PaletteBlock[]) : [];
+          const overrides = s.actionableOverrides ?? {};
+          const actionable = blocks.filter((b) => {
+            if (typeof overrides[b.id] === "boolean") return overrides[b.id];
+            if (typeof b.actionable === "boolean") return b.actionable;
+            return b.kind === "task" || b.kind === "choice" || b.kind === "checklist" || b.kind === "diff";
+          });
+          const tracked = actionable.length > 0 ? actionable : blocks;
+          const itemStates = s.itemStates ?? {};
+          const stateVals = Object.values(itemStates);
+          const ageMs = now - (s.updatedAt || s.createdAt);
+
+          const hasLiveAgent = Boolean(
+            (s.provenance?.cmuxSurfaceId && liveSurfaceIds.has(s.provenance.cmuxSurfaceId)) ||
+              (s.provenance?.sessionId && liveSessionIds.has(s.provenance.sessionId)),
+          );
+
+          // 1. All tracked items already done/deferred
+          if (
+            tracked.length > 0 &&
+            tracked.every((b) => {
+              const st = itemStates[b.id]?.state;
+              return st === "done" || st === "deferred";
+            })
+          ) {
+            reasons.push("All tracked items are already marked done or deferred");
+            confidence = "high";
+          }
+
+          // 2. Screen or items in review with explicit completion summary
+          const reviewSummaries = stateVals
+            .filter((st) => st.state === "review" && st.summary)
+            .map((st) => st.summary!);
+          if (s.status === "review" || stateVals.some((st) => st.state === "review")) {
+            if (reviewSummaries.some((sum) => /\b(completed|fixed|verified|done|shipped|deployed)\b/i.test(sum))) {
+              reasons.push(`In Review with completion note: "${reviewSummaries[0]!.slice(0, 90)}"`);
+              confidence = "high";
+            } else if (ageMs > 30 * 60 * 1000) {
+              reasons.push("Has been sitting in To Review for over 30 minutes");
+            }
+          }
+
+          // 3. Newer screen from the same agent session / surface exists
+          const newerSameSession = allScreens.find(
+            (other) =>
+              other.id !== s.id &&
+              other.createdAt > s.createdAt &&
+              ((s.provenance?.sessionId && other.provenance?.sessionId === s.provenance.sessionId) ||
+                (s.provenance?.cmuxSurfaceId &&
+                  other.provenance?.cmuxSurfaceId === s.provenance.cmuxSurfaceId &&
+                  other.workspace === s.workspace)),
+          );
+          if (newerSameSession) {
+            reasons.push(
+              `Followed up by newer screen "${newerSameSession.title}" (${newerSameSession.status}) from the same agent`,
+            );
+            if (
+              newerSameSession.status === "done" ||
+              newerSameSession.status === "review" ||
+              /\b(follow[- ]?up|completed|fixed|status)\b/i.test(newerSameSession.title)
+            ) {
+              confidence = "high";
+            }
+          }
+
+          // 4. Answered & delivered with no active waiter or live agent
+          if (s.status === "answered" && !hasWaiter && (!hasLiveAgent || ageMs > 30 * 60 * 1000)) {
+            reasons.push(
+              !hasLiveAgent
+                ? "Already answered and the original agent session is no longer running"
+                : "Already answered with no active waiter for over 30 minutes",
+            );
+            if (!hasLiveAgent) confidence = "high";
+          }
+
+          // 5. Stuck running items with no live agent
+          const runningCount = stateVals.filter((st) => st.state === "running").length;
+          if (runningCount > 0 && !hasWaiter && !hasLiveAgent && ageMs > 15 * 60 * 1000) {
+            reasons.push(
+              `${runningCount} item${runningCount === 1 ? "" : "s"} still marked In Progress, but the agent session is no longer running`,
+            );
+          }
+
+          // 6. Passive read-only board (no actionable items) older than 2 hours
+          if (s.mode === "show" && actionable.length === 0 && ageMs > 2 * 60 * 60 * 1000) {
+            reasons.push("Read-only status board with no actionable tasks (older than 2h)");
+          }
+
+          // 7. Pending ask screen whose waiter disconnected & agent is gone
+          if (s.status === "pending" && !hasWaiter && !hasLiveAgent && ageMs > 60 * 60 * 1000) {
+            reasons.push("Pending screen with no waiting or live agent (older than 1h)");
+          }
+
+          if (reasons.length > 0) {
+            candidates.push({
+              screenId: s.id,
+              workspace: s.workspace,
+              title: s.title,
+              status: s.status,
+              confidence,
+              reasons,
+              updatedAt: s.updatedAt || s.createdAt,
+            });
+          }
+        }
+
+        candidates.sort((a, b) => {
+          if (a.confidence !== b.confidence) return a.confidence === "high" ? -1 : 1;
+          return b.updatedAt - a.updatedAt;
+        });
+
+        return Response.json({ ok: true, candidates });
+      }
+
+      const focusCmuxMatch = pathname.match(/^\/api\/screens\/([^/]+)\/focus-cmux$/);
+      if (req.method === "POST" && focusCmuxMatch) {
+        const screenId = decodeURIComponent(focusCmuxMatch[1]!);
+        const screen = store.getScreen(screenId);
+        if (!screen) {
+          return Response.json({ ok: false, error: "Screen not found" }, { status: 404 });
+        }
+        const wsId = screen.provenance?.cmuxWorkspaceId?.trim();
+        const panelId = screen.provenance?.cmuxPanelId?.trim();
+        if (!wsId && !panelId) {
+          return Response.json(
+            { ok: false, error: "Screen has no cmux workspace or panel provenance" },
+            { status: 400 },
+          );
+        }
+        const cmuxBin = getCmuxBin();
+        if (!cmuxBin) {
+          return Response.json({ ok: false, error: "cmux CLI not found" }, { status: 400 });
+        }
+
+        const cmuxEnv = { ...process.env, CMUX_QUIET: "1" };
+        const fallbackCmd = wsId ? `cmux workspace select ${wsId}` : `cmux focus-panel --panel ${panelId}`;
+
+        if (wsId) {
+          const res = Bun.spawnSync([cmuxBin, "workspace", "select", wsId], {
+            timeout: 3000,
+            stdout: "pipe",
+            stderr: "pipe",
+            env: cmuxEnv,
+          });
+          if (res.exitCode !== 0) {
+            const rawErr = res.stderr.toString().trim() || `cmux workspace select exited with ${res.exitCode}`;
+            const friendly = rawErr.includes("Access denied")
+              ? "cmux socket only allows processes started inside cmux. Enable external/password socket access in cmux Settings (command copied)."
+              : rawErr;
+            return Response.json({ ok: false, error: friendly, command: fallbackCmd }, { status: 400 });
+          }
+        }
+
+        if (panelId) {
+          const args = [cmuxBin, "focus-panel", "--panel", panelId];
+          if (wsId) args.push("--workspace", wsId);
+          const res = Bun.spawnSync(args, {
+            timeout: 3000,
+            stdout: "pipe",
+            stderr: "pipe",
+            env: cmuxEnv,
+          });
+          if (res.exitCode !== 0) {
+            const rawErr = res.stderr.toString().trim() || `cmux focus-panel exited with ${res.exitCode}`;
+            const friendly = rawErr.includes("Access denied")
+              ? "cmux socket only allows processes started inside cmux. Enable external/password socket access in cmux Settings (command copied)."
+              : rawErr;
+            return Response.json({ ok: false, error: friendly, command: fallbackCmd }, { status: 400 });
+          }
+        }
+
+        return Response.json({ ok: true });
+      }
+
+      if (req.method === "GET" && pathname === "/api/artifacts/read") {
+        const rawPath = (url.searchParams.get("path") || "").trim();
+        if (!rawPath) {
+          return Response.json({ ok: false, error: "Missing path query parameter" }, { status: 400 });
+        }
+        const expanded = rawPath === "~" ? homedir() : rawPath.startsWith("~/") ? join(homedir(), rawPath.slice(2)) : rawPath;
+        if (!existsSync(expanded)) {
+          return Response.json({ ok: false, error: "File not found on disk", path: expanded }, { status: 404 });
+        }
+        try {
+          const st = statSync(expanded);
+          if (!st.isFile()) {
+            return Response.json({ ok: false, error: "Path is a directory, not a file", path: expanded }, { status: 400 });
+          }
+          const MAX_PREVIEW_BYTES = 512 * 1024;
+          const truncated = st.size > MAX_PREVIEW_BYTES;
+          const buf = readFileSync(expanded);
+          const slice = truncated ? buf.subarray(0, MAX_PREVIEW_BYTES) : buf;
+          // Quick binary check (NUL byte in first 8KB)
+          const probe = slice.subarray(0, Math.min(slice.length, 8192));
+          if (probe.includes(0)) {
+            return Response.json({
+              ok: true,
+              path: expanded,
+              filename: basename(expanded),
+              size: st.size,
+              mtimeMs: st.mtimeMs,
+              binary: true,
+              truncated: false,
+              content: "",
+            });
+          }
+          return Response.json({
+            ok: true,
+            path: expanded,
+            filename: basename(expanded),
+            size: st.size,
+            mtimeMs: st.mtimeMs,
+            binary: false,
+            truncated,
+            content: slice.toString("utf8"),
+          });
+        } catch (err) {
+          return Response.json(
+            { ok: false, error: err instanceof Error ? err.message : "Failed to read file" },
+            { status: 500 },
+          );
+        }
+      }
+
+      if (req.method === "POST" && pathname === "/api/artifacts/open") {
+        let body: { path?: string; reveal?: boolean; app?: string } = {};
+        try {
+          body = (await req.json()) as typeof body;
+        } catch {
+          return Response.json({ ok: false, error: "Invalid JSON body" }, { status: 400 });
+        }
+        const rawPath = typeof body.path === "string" ? body.path.trim() : "";
+        if (!rawPath) {
+          return Response.json({ ok: false, error: "Missing path" }, { status: 400 });
+        }
+        const isUrl = /^https?:\/\//i.test(rawPath);
+        const target = isUrl
+          ? rawPath
+          : rawPath === "~"
+            ? homedir()
+            : rawPath.startsWith("~/")
+              ? join(homedir(), rawPath.slice(2))
+              : rawPath;
+        if (!isUrl && !existsSync(target)) {
+          return Response.json({ ok: false, error: "File not found on disk", path: target }, { status: 404 });
+        }
+        try {
+          const cmd = body.reveal && !isUrl
+            ? ["/usr/bin/open", "-R", target]
+            : body.app && !isUrl
+              ? ["/usr/bin/open", "-a", body.app, target]
+              : ["/usr/bin/open", target];
+          const proc = Bun.spawn(cmd, { stdout: "ignore", stderr: "pipe" });
+          const exitCode = await proc.exited;
+          if (exitCode !== 0) {
+            const stderr = await new Response(proc.stderr).text().catch(() => "");
+            return Response.json(
+              { ok: false, error: stderr.trim() || `open exited with code ${exitCode}` },
+              { status: 500 },
+            );
+          }
+          return Response.json({ ok: true, path: target });
+        } catch (err) {
+          return Response.json(
+            { ok: false, error: err instanceof Error ? err.message : "Failed to open artifact" },
+            { status: 500 },
+          );
+        }
+      }
+
+      if (req.method === "POST" && pathname === "/api/attachments") {
+        try {
+          let bytes: Uint8Array | null = null;
+          let mimeType = "";
+          const contentType = (req.headers.get("content-type") || "").toLowerCase();
+
+          if (contentType.includes("multipart/form-data")) {
+            const form = await req.formData();
+            const file = form.get("file");
+            if (file && file instanceof File) {
+              mimeType = (file.type || "image/png").toLowerCase().split(";")[0]!.trim();
+              bytes = new Uint8Array(await file.arrayBuffer());
+            }
+          } else if (contentType.includes("application/json")) {
+            const body = (await req.json()) as { dataUrl?: string };
+            const match = typeof body.dataUrl === "string"
+              ? body.dataUrl.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/)
+              : null;
+            if (match) {
+              mimeType = match[1]!.toLowerCase();
+              bytes = Uint8Array.from(Buffer.from(match[2]!, "base64"));
+            }
+          } else if (contentType.startsWith("image/")) {
+            mimeType = contentType.split(";")[0]!.trim();
+            bytes = new Uint8Array(await req.arrayBuffer());
+          }
+
+          const ext = ALLOWED_IMAGE_MIMES[mimeType];
+          if (!bytes || bytes.byteLength === 0 || !ext) {
+            return Response.json(
+              { ok: false, error: "Expected an image upload (png, jpeg, webp, gif)." },
+              { status: 400 },
+            );
+          }
+          if (bytes.byteLength > MAX_ATTACHMENT_BYTES) {
+            return Response.json(
+              { ok: false, error: "Image exceeds 15 MB limit." },
+              { status: 413 },
+            );
+          }
+
+          mkdirSync(ATTACHMENTS_DIR, { recursive: true });
+          const now = Date.now();
+          const id = `att_${now.toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+          const filename = `${id}.${ext}`;
+          const filePath = join(ATTACHMENTS_DIR, filename);
+          writeFileSync(filePath, bytes);
+
+          const attachment: AttachmentRef = {
+            id,
+            filename,
+            path: filePath,
+            url: `/api/attachments/${encodeURIComponent(filename)}`,
+            mimeType,
+            size: bytes.byteLength,
+            createdAt: now,
+          };
+          return Response.json({ ok: true, attachment }, { status: 201 });
+        } catch (err) {
+          return Response.json(
+            { ok: false, error: err instanceof Error ? err.message : "Upload failed" },
+            { status: 500 },
+          );
+        }
+      }
+
+      const attachmentMatch = pathname.match(/^\/api\/attachments\/([^/]+)$/);
+      if (req.method === "GET" && attachmentMatch) {
+        const filename = decodeURIComponent(attachmentMatch[1]!);
+        if (!/^[a-zA-Z0-9._-]+$/.test(filename) || filename.includes("..")) {
+          return Response.json({ ok: false, error: "Invalid attachment name" }, { status: 400 });
+        }
+        const filePath = resolve(ATTACHMENTS_DIR, filename);
+        if (!filePath.startsWith(resolve(ATTACHMENTS_DIR) + sep) || !existsSync(filePath)) {
+          return Response.json({ ok: false, error: "Attachment not found" }, { status: 404 });
+        }
+        return new Response(Bun.file(filePath), {
+          headers: {
+            "Cache-Control": "public, max-age=31536000, immutable",
+          },
+        });
+      }
+
+      const askItemMatch = pathname.match(/^\/api\/screens\/([^/]+)\/ask-item$/);
+      if (req.method === "POST" && askItemMatch) {
+        const screenId = decodeURIComponent(askItemMatch[1]!);
+        const screen = store.getScreen(screenId);
+        if (!screen) {
+          return Response.json({ ok: false, error: "Screen not found" }, { status: 404 });
+        }
+        let body: {
+          itemId?: string;
+          question?: string;
+          attachments?: AttachmentRef[];
+          mode?: "auto" | "waiter" | "standalone";
+        } = {};
+        try {
+          body = (await req.json()) as typeof body;
+        } catch {
+          return Response.json({ ok: false, error: "Invalid JSON body" }, { status: 400 });
+        }
+        const itemId = String(body.itemId || "").trim();
+        const question = String(body.question || "").trim();
+        const attachments = Array.isArray(body.attachments) ? body.attachments : undefined;
+        if (!itemId || (!question && (!attachments || attachments.length === 0))) {
+          return Response.json({ ok: false, error: "Missing itemId or question" }, { status: 400 });
+        }
+
+        const { userName } = loadConfig();
+        const now = Date.now();
+        const userMsg: ThreadMessage = {
+          id: `m_${now.toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+          role: "user",
+          text: question || "(Attached image)",
+          author: userName,
+          ...(attachments && attachments.length > 0 ? { attachments } : {}),
+          createdAt: now,
+        };
+        const replyId = `r_${now.toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+        store.appendThreadMessage(screenId, itemId, userMsg);
+
+        const waiters = cliWaiters.get(screenId);
+        const useWaiter = body.mode !== "standalone" && Boolean(waiters && waiters.size > 0);
+        if (useWaiter && waiters) {
+          const author = screen.provenance?.harness || "agent";
+          store.upsertThreadReply(screenId, itemId, replyId, "", true, author);
+          const replyCommand = `maistro reply ${screenId} ${itemId} --message-id ${replyId} --author ${author} "<your concise markdown answer>"`;
+          const response: ScreenResponse & { replyCommand?: string; instruction?: string } = {
+            action: "question",
+            selectedItems: [itemId],
+            question: question || "(Attached image)",
+            replyMessageId: replyId,
+            replyCommand,
+            instruction: `Answer ${userName}'s question concisely by running: ${replyCommand} (or pipe stdin with '-'). Do not treat this as final approval — re-attach with \`maistro wait ${screenId}\` after replying if the screen still needs confirmation.`,
+            decisions: {},
+            checklists: {},
+            comments: { [itemId]: question || "(Attached image)" },
+            ...(attachments && attachments.length > 0 ? { attachments: { [itemId]: attachments } } : {}),
+            note: "",
+          };
+          cliWaiters.delete(screenId);
+          const out = JSON.stringify({ type: "answered", screenId, response });
+          for (const cliWs of waiters) {
+            try {
+              cliWs.send(out);
+              cliWs.close();
+            } catch {}
+          }
+          broadcastState();
+          return Response.json({ ok: true, mode: "waiter", replyId, author });
+        }
+
+        // Next preference: continue the conversation directly in the live original cmux agent
+        // (only if a live agent process is confirmed running on that cmux surface/workspace).
+        const cmuxSurfaceId = screen.provenance?.cmuxSurfaceId?.trim();
+        const cmuxWorkspaceId = screen.provenance?.cmuxWorkspaceId?.trim();
+        const cmuxBin = getCmuxBin();
+        if (
+          body.mode !== "standalone" &&
+          (cmuxSurfaceId || cmuxWorkspaceId) &&
+          cmuxBin
+        ) {
+          const liveAgents = pollCmuxLiveAgents();
+          const liveMatch = liveAgents.find(
+            (a) =>
+              (cmuxSurfaceId && a.surfaceId === cmuxSurfaceId) ||
+              (!cmuxSurfaceId && cmuxWorkspaceId && a.workspaceId === cmuxWorkspaceId),
+          );
+          if (liveMatch) {
+            const block = Array.isArray(screen.spec.blocks)
+              ? (screen.spec.blocks as PaletteBlock[]).find((b) => b.id === itemId)
+              : undefined;
+            const author = liveMatch.agent || screen.provenance?.harness || "agent";
+            const itemTitle = block?.title?.trim() || itemId;
+            const replyCmd = `maistro reply ${screenId} ${itemId} --message-id ${replyId} --author ${author} -`;
+            const qLines = [
+              `mAIstro inline question from ${userName} on "${screen.title}" [${screenId}] → item "${itemTitle}" (${itemId}):`,
+              "",
+              question || "Please inspect the attached image(s).",
+            ];
+            if (attachments && attachments.length > 0) {
+              qLines.push("", `Attached image(s) (inspect with read_file): ${attachments.map((a) => a.path).join(", ")}`);
+            }
+            qLines.push(
+              "",
+              `Reply directly into the mAIstro thread by piping a concise markdown answer into:`,
+              `  ${replyCmd}`,
+              `(Do not treat this question as final approval or execute changes unless asked.)`,
+            );
+            const qPrompt = qLines.join("\n");
+
+            const cmuxEnv = { ...process.env, CMUX_QUIET: "1" };
+            const cmuxTarget = liveMatch.surfaceId || cmuxSurfaceId || liveMatch.workspaceId;
+            const harness = author.toLowerCase();
+            const supportsCmuxHookWake = harness === "claude" || harness === "codex";
+
+            let res: ReturnType<typeof Bun.spawnSync>;
+            if (supportsCmuxHookWake) {
+              res = Bun.spawnSync(
+                [cmuxBin, "agent", "message", cmuxTarget, "--from", "maistro", "--", qPrompt],
+                { timeout: 5000, stdout: "pipe", stderr: "pipe", env: cmuxEnv },
+              );
+            } else {
+              const pasteArgs = [cmuxBin, "paste"];
+              if (liveMatch.workspaceId) pasteArgs.push("--workspace", liveMatch.workspaceId);
+              if (liveMatch.surfaceId) pasteArgs.push("--surface", liveMatch.surfaceId);
+              pasteArgs.push("--submit", "-");
+              res = Bun.spawnSync(pasteArgs, {
+                timeout: 5000,
+                stdin: new TextEncoder().encode(qPrompt),
+                stdout: "pipe",
+                stderr: "pipe",
+                env: cmuxEnv,
+              });
+            }
+
+            if (res.exitCode === 0) {
+              store.upsertThreadReply(screenId, itemId, replyId, "", true, author);
+              broadcastState();
+              return Response.json({ ok: true, mode: "cmux", replyId, author });
+            }
+          }
+        }
+
+        // Fallback: standalone fast read-only Q&A streaming directly into the thread
+        store.upsertThreadReply(screenId, itemId, replyId, "", true, "claude");
+        broadcastState();
+        const latestScreen = store.getScreen(screenId) ?? screen;
+        void runStandaloneQuestion(latestScreen, itemId, question || "Please inspect the attached image(s).", replyId, attachments);
+        return Response.json({ ok: true, mode: "standalone", replyId });
+      }
+
+      const replyMatch = pathname.match(/^\/api\/screens\/([^/]+)\/reply$/);
+      if (req.method === "POST" && replyMatch) {
+        const screenId = decodeURIComponent(replyMatch[1]!);
+        let body: { itemId?: string; text?: string; messageId?: string; author?: string; streaming?: boolean } = {};
+        try {
+          body = (await req.json()) as typeof body;
+        } catch {
+          return Response.json({ ok: false, error: "Invalid JSON body" }, { status: 400 });
+        }
+        const itemId = String(body.itemId || "").trim();
+        const text = String(body.text || "");
+        if (!itemId) {
+          return Response.json({ ok: false, error: "Missing itemId" }, { status: 400 });
+        }
+        const messageId =
+          String(body.messageId || "").trim() ||
+          `r_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+        const updated = store.upsertThreadReply(
+          screenId,
+          itemId,
+          messageId,
+          text,
+          Boolean(body.streaming),
+          body.author || "agent",
+        );
+        if (!updated) {
+          return Response.json({ ok: false, error: "Screen not found" }, { status: 404 });
+        }
+        if (!body.streaming) {
+          const block = Array.isArray(updated.spec.blocks)
+            ? (updated.spec.blocks as PaletteBlock[]).find((b) => b.id === itemId)
+            : undefined;
+          const replyAuthor = body.author || updated.provenance?.harness || "agent";
+          store.addNotification({
+            kind: "reply",
+            screenId: updated.id,
+            workspace: updated.workspace,
+            title: updated.title,
+            message: `${replyAuthor} replied on "${block?.title || itemId}"`,
+            author: replyAuthor,
+          });
+        }
+        broadcastState();
+        return Response.json({ ok: true, messageId, screen: attachWaiterStatus(updated) });
+      }
+
+      const deferMatch = pathname.match(/^\/api\/screens\/([^/]+)\/defer$/);
+      if (req.method === "POST" && deferMatch) {
+        const screenId = decodeURIComponent(deferMatch[1]!);
+        const screen = store.getScreen(screenId);
+        if (!screen) {
+          return Response.json({ ok: false, error: "Screen not found" }, { status: 404 });
+        }
+        let body: {
+          itemId?: string;
+          priority?: string;
+          comment?: string;
+          note?: string;
+          repoPath?: string;
+        } = {};
+        try {
+          body = (await req.json()) as typeof body;
+        } catch {
+          return Response.json({ ok: false, error: "Invalid JSON body" }, { status: 400 });
+        }
+        const itemId = String(body.itemId || "").trim();
+        if (!itemId) {
+          return Response.json({ ok: false, error: "Missing itemId" }, { status: 400 });
+        }
+
+        const block = Array.isArray(screen.spec.blocks)
+          ? (screen.spec.blocks as PaletteBlock[]).find((b) => b.id === itemId)
+          : undefined;
+        const itemTitle = block?.title?.trim() || itemId;
+        const priority = body.priority || screen.itemPriorities?.[itemId] || "none";
+        const baseRoot = resolve(
+          (body.repoPath || screen.repoPath || screen.provenance?.cwd || getStateDir()).replace(
+            /^~(?=$|\/)/,
+            homedir(),
+          ),
+        );
+
+        // Ensure .maistro/ is gitignored in git repos
+        const gitignorePath = join(baseRoot, ".gitignore");
+        if (existsSync(join(baseRoot, ".git"))) {
+          try {
+            const currentGi = existsSync(gitignorePath) ? readFileSync(gitignorePath, "utf8") : "";
+            const hasEntry = currentGi
+              .split(/\r?\n/)
+              .some((l) => l.trim() === ".maistro" || l.trim() === ".maistro/");
+            if (!hasEntry) {
+              const prefix = currentGi.length > 0 && !currentGi.endsWith("\n") ? "\n" : "";
+              writeFileSync(gitignorePath, `${currentGi}${prefix}.maistro/\n`, "utf8");
+            }
+          } catch {}
+        }
+
+        const deferredDir = join(baseRoot, ".maistro", "deferred");
+        const datePrefix = new Date().toISOString().slice(0, 10);
+        const slug = itemTitle
+          .toLowerCase()
+          .replace(/^\d+\.\s*/, "")
+          .replace(/[^a-z0-9]+/g, "-")
+          .replace(/^-+|-+$/g, "")
+          .slice(0, 56) || itemId;
+        const fileName = `${datePrefix}-${slug}.md`;
+        const filePath = join(deferredDir, fileName);
+
+        const frontmatter: string[] = [
+          "---",
+          `item_id: ${itemId}`,
+          `screen_id: ${screen.id}`,
+          `workspace: ${screen.workspace}`,
+          `title: ${JSON.stringify(itemTitle)}`,
+          `status: deferred`,
+          `priority: ${priority}`,
+          `deferred_at: ${new Date().toISOString()}`,
+        ];
+        if (screen.branch) frontmatter.push(`branch: ${screen.branch}`);
+        if (screen.provenance?.harness) frontmatter.push(`harness: ${screen.provenance.harness}`);
+        if (screen.provenance?.model) frontmatter.push(`model: ${screen.provenance.model}`);
+        if (screen.provenance?.effort) frontmatter.push(`effort: ${screen.provenance.effort}`);
+        if (screen.tags.length > 0) frontmatter.push(`tags: [${screen.tags.join(", ")}]`);
+        frontmatter.push("---");
+
+        const mdParts: string[] = [
+          frontmatter.join("\n"),
+          "",
+          `# ${itemTitle}`,
+          "",
+          `> Deferred from **${screen.title}** (\`${screen.id}\` · \`#${screen.workspace}\`)`,
+        ];
+        if (block?.summary || block?.description) {
+          mdParts.push("", String(block.summary || block.description).trim());
+        }
+        if ((block?.kind === "card" || block?.kind === "task") && block.details) {
+          mdParts.push("", "## Details", "", block.details.trim());
+        }
+        if (block?.kind === "choice" && block.options.length > 0) {
+          mdParts.push("", "## Options", ...block.options.map((o) => `- **${o.label}**${o.hint ? `: ${o.hint}` : ""}`));
+        }
+        if (block?.kind === "checklist" && block.items.length > 0) {
+          mdParts.push("", "## Checklist", ...block.items.map((it) => `- [${it.checked ? "x" : " "}] ${it.label}${it.hint ? ` — ${it.hint}` : ""}`));
+        }
+        if (body.comment?.trim()) {
+          const { userName } = loadConfig();
+          const commentHeading = userName !== "You" ? `## ${userName}'s Comment` : "## Comment";
+          mdParts.push("", commentHeading, "", body.comment.trim());
+        }
+        if (body.note?.trim() || screen.notes.trim()) {
+          mdParts.push("", "## Notes", "", [body.note?.trim(), screen.notes.trim()].filter(Boolean).join("\n\n"));
+        }
+        mdParts.push("");
+
+        try {
+          mkdirSync(deferredDir, { recursive: true });
+          writeFileSync(filePath, mdParts.join("\n"), "utf8");
+        } catch (err) {
+          return Response.json(
+            { ok: false, error: err instanceof Error ? err.message : "Failed to write deferred file" },
+            { status: 500 },
+          );
+        }
+
+        const relSummary = `.maistro/deferred/${fileName}`;
+        store.updateScreen(screenId, {
+          itemStates: {
+            [itemId]: {
+              state: "deferred",
+              updatedAt: Date.now(),
+              summary: relSummary,
+            },
+          },
+        });
+        broadcastState();
+
+        return Response.json({ ok: true, filePath, relativePath: relSummary });
+      }
+
+      const executeMatch = pathname.match(/^\/api\/screens\/([^/]+)\/execute$/);
+      if (req.method === "POST" && executeMatch) {
+        const screenId = decodeURIComponent(executeMatch[1]!);
+        const screen = store.getScreen(screenId);
+        if (!screen) {
+          return Response.json({ ok: false, error: "Screen not found" }, { status: 404 });
+        }
+
+        let body: {
+          action?: "execute" | "execute_selected" | "research" | "review";
+          selectedItems?: string[];
+          starredItems?: string[];
+          research?: { depth: "quick" | "codebase" | "deep"; prompt: string; skills: string[] };
+          review?: { reviewer: "claude" | "codex" | "gemini"; lens: "invariants" | "ux" | "drift" | "general"; prompt: string; skills: string[] };
+          decisions?: Record<string, unknown>;
+          checklists?: Record<string, string[]>;
+          comments?: Record<string, string>;
+          attachments?: Record<string, AttachmentRef[]>;
+          note?: string;
+          dispatchCmux?: boolean;
+        } = {};
+        try {
+          const text = await req.text();
+          if (text.trim()) {
+            body = JSON.parse(text) as typeof body;
+          }
+        } catch {
+          return Response.json({ ok: false, error: "Invalid JSON body" }, { status: 400 });
+        }
+
+        const action: "execute" | "execute_selected" | "research" | "review" =
+          body.action === "execute"
+            ? "execute"
+            : body.action === "research"
+              ? "research"
+              : body.action === "review"
+                ? "review"
+                : "execute_selected";
+        const selectedItems = Array.isArray(body.selectedItems)
+          ? body.selectedItems.filter((x): x is string => typeof x === "string")
+          : [];
+        const starredItems = Array.isArray(body.starredItems)
+          ? body.starredItems.filter((x): x is string => typeof x === "string")
+          : screen.starredItems;
+        const decisions =
+          body.decisions && typeof body.decisions === "object" && !Array.isArray(body.decisions)
+            ? (body.decisions as Record<string, string | string[] | null>)
+            : {};
+        const checklists =
+          body.checklists && typeof body.checklists === "object" && !Array.isArray(body.checklists)
+            ? body.checklists
+            : {};
+        const comments =
+          body.comments && typeof body.comments === "object" && !Array.isArray(body.comments)
+            ? body.comments
+            : {};
+        const attachments =
+          body.attachments && typeof body.attachments === "object" && !Array.isArray(body.attachments)
+            ? body.attachments
+            : screen.itemAttachments;
+        const note = typeof body.note === "string" ? body.note : "";
+
+        const response: ScreenResponse = {
+          action,
+          selectedItems,
+          starredItems,
+          ...(body.research ? { research: body.research } : {}),
+          ...(body.review ? { review: body.review } : {}),
+          decisions,
+          checklists,
+          comments,
+          ...(attachments && Object.keys(attachments).length > 0 ? { attachments } : {}),
+          note,
+        };
+
+        if (Array.isArray(body.starredItems)) {
+          store.updateScreen(screenId, { starredItems });
+        }
+
+        const markItemsState = (
+          state: "running" | "queued",
+          dispatched: "waiter" | "cmux" | "queued",
+        ) => {
+          if (selectedItems.length === 0) return;
+          const now = Date.now();
+          const itemStates: Record<string, { state: "running" | "queued"; dispatched: "waiter" | "cmux" | "queued"; updatedAt: number }> = {};
+          for (const itemId of selectedItems) {
+            itemStates[itemId] = { state, dispatched, updatedAt: now };
+          }
+          store.updateScreen(screenId, { itemStates });
+        };
+
+        const waiters = cliWaiters.get(screenId);
+        if (waiters && waiters.size > 0) {
+          const updated =
+            screen.mode === "ask" && screen.status === "pending"
+              ? store.answerScreen(screenId, response)
+              : store.recordExecution(screenId, response);
+          if (updated) {
+            markItemsState("running", "waiter");
+            cliWaiters.delete(screenId);
+            store.markDelivered(updated.id);
+            const out = JSON.stringify({
+              type: "answered",
+              screenId: updated.id,
+              response,
+            });
+            for (const cliWs of waiters) {
+              try {
+                cliWs.send(out);
+                cliWs.close();
+              } catch {}
+            }
+            const finalScreen = store.getScreen(screenId) ?? updated;
+            broadcastState();
+            return Response.json({
+              ok: true,
+              dispatched: "waiter",
+              screen: attachWaiterStatus(finalScreen),
+            });
+          }
+        }
+
+        const prompt = formatExecutePrompt(screen, response);
+        const cmuxSurfaceId = screen.provenance?.cmuxSurfaceId?.trim();
+        const cmuxWorkspaceId = screen.provenance?.cmuxWorkspaceId?.trim();
+        const cmuxTarget = cmuxSurfaceId || cmuxWorkspaceId;
+        const harness = (screen.provenance?.harness || "").toLowerCase();
+        const supportsCmuxHookWake = harness === "claude" || harness === "codex";
+
+        if (screen.mode === "ask" && screen.status === "pending") {
+          store.answerScreen(screenId, response);
+        } else {
+          store.recordExecution(screenId, response);
+          if (screen.mode === "show" && note.trim()) {
+            const combinedNote = screen.notes.trim()
+              ? `${screen.notes.trim()}\n\n${note.trim()}`
+              : note.trim();
+            store.updateScreen(screenId, { notes: combinedNote });
+          }
+        }
+
+        const cmuxBin = getCmuxBin();
+        if (body.dispatchCmux !== false && cmuxTarget && cmuxBin) {
+          const cmuxEnv = { ...process.env, CMUX_QUIET: "1" };
+          let res: ReturnType<typeof Bun.spawnSync>;
+
+          if (supportsCmuxHookWake) {
+            res = Bun.spawnSync(
+              [cmuxBin, "agent", "message", cmuxTarget, "--from", "maistro", "--", prompt],
+              { timeout: 5000, stdout: "pipe", stderr: "pipe", env: cmuxEnv },
+            );
+          } else {
+            // Antigravity and other TUI agents: deliver via cmux paste --submit directly into the surface
+            const pasteArgs = [cmuxBin, "paste"];
+            if (cmuxWorkspaceId) pasteArgs.push("--workspace", cmuxWorkspaceId);
+            if (cmuxSurfaceId) pasteArgs.push("--surface", cmuxSurfaceId);
+            pasteArgs.push("--submit", "-");
+            res = Bun.spawnSync(pasteArgs, {
+              timeout: 5000,
+              stdin: new TextEncoder().encode(prompt),
+              stdout: "pipe",
+              stderr: "pipe",
+              env: cmuxEnv,
+            });
+          }
+
+          if (res.exitCode === 0) {
+            markItemsState("running", "cmux");
+            broadcastState();
+            return Response.json({ ok: true, dispatched: "cmux", target: cmuxTarget, prompt });
+          }
+          const rawErr = res.stderr?.toString().trim() || `cmux dispatch exited with ${res.exitCode}`;
+          markItemsState("queued", "queued");
+          broadcastState();
+          return Response.json({
+            ok: true,
+            dispatched: "queued",
+            target: cmuxTarget,
+            prompt,
+            warning: `cmux dispatch unavailable (${rawErr}) — queued & copied prompt instead.`,
+          });
+        }
+
+        markItemsState("queued", "queued");
+        broadcastState();
+        return Response.json({ ok: true, dispatched: "queued", prompt });
+      }
+
+      const screenActionMatch = pathname.match(/^\/api\/screens\/([^/]+)\/(archive|unarchive|delivered)$/);
+      if (req.method === "POST" && screenActionMatch) {
+        const screenId = decodeURIComponent(screenActionMatch[1]!);
+        const action = screenActionMatch[2]!;
+
+        if (action === "delivered") {
+          const ok = store.markDelivered(screenId);
+          if (!ok) {
+            return Response.json({ ok: false, error: "Screen not found" }, { status: 404 });
+          }
+          broadcastState();
+          return Response.json({ ok: true, id: screenId, delivered: true });
+        }
+
+        const updated = store.setArchived(screenId, action === "archive");
+        if (!updated) {
+          return Response.json({ ok: false, error: "Screen not found" }, { status: 404 });
+        }
+        broadcastState();
+        return Response.json({ ok: true, screen: updated });
+      }
+
+      const screenIdMatch = pathname.match(/^\/api\/screens\/([^/]+)$/);
+      if (req.method === "GET" && screenIdMatch) {
+        const screenId = decodeURIComponent(screenIdMatch[1]!);
+        const screen = store.getScreen(screenId);
+        if (!screen) {
+          return Response.json({ ok: false, error: "Screen not found" }, { status: 404 });
+        }
+        return Response.json({ ok: true, screen: attachWaiterStatus(screen) });
+      }
+
+      if (req.method === "PATCH" && screenIdMatch) {
+        const screenId = decodeURIComponent(screenIdMatch[1]!);
+        let patch: ScreenUpdatePatch;
+        try {
+          patch = (await req.json()) as ScreenUpdatePatch;
+        } catch {
+          return Response.json({ ok: false, error: "Invalid JSON body" }, { status: 400 });
+        }
+        if (!patch || typeof patch !== "object" || Array.isArray(patch)) {
+          return Response.json({ ok: false, error: "Expected patch object" }, { status: 400 });
+        }
+        const updated = store.updateScreen(screenId, patch);
+        if (!updated) {
+          return Response.json({ ok: false, error: "Screen not found" }, { status: 404 });
+        }
+        const stateVals = patch.itemStates
+          ? Object.values(patch.itemStates).filter((v): v is NonNullable<typeof v> => Boolean(v))
+          : [];
+        const hasReview = patch.status === "review" || stateVals.some((v) => v.state === "review");
+        const hasFailed = stateVals.some((v) => v.state === "failed");
+        const hasDone = patch.status === "done" || stateVals.some((v) => v.state === "done");
+        const summaryNote = stateVals.find((v) => v.summary)?.summary;
+        const notifAuthor = updated.provenance?.harness || updated.provenance?.model;
+        if (hasFailed) {
+          store.addNotification({
+            kind: "failed",
+            screenId: updated.id,
+            workspace: updated.workspace,
+            title: updated.title,
+            message: summaryNote || "Item reported as failed",
+            author: notifAuthor,
+          });
+        } else if (hasReview) {
+          store.addNotification({
+            kind: "review",
+            screenId: updated.id,
+            workspace: updated.workspace,
+            title: updated.title,
+            message: summaryNote || "Ready for your review",
+            author: notifAuthor,
+          });
+        } else if (hasDone) {
+          store.addNotification({
+            kind: "done",
+            screenId: updated.id,
+            workspace: updated.workspace,
+            title: updated.title,
+            message: summaryNote || "Marked done by agent",
+            author: notifAuthor,
+          });
+        }
+        broadcastState();
+        return Response.json({ ok: true, screen: attachWaiterStatus(updated) });
+      }
+
+      if (req.method === "DELETE" && pathname === "/api/notifications") {
+        const cleared = store.clearNotifications();
+        broadcastState();
+        return Response.json({ ok: true, cleared });
+      }
+
+      const notifDeleteMatch = pathname.match(/^\/api\/notifications\/([^/]+)$/);
+      if (req.method === "DELETE" && notifDeleteMatch) {
+        const notifId = decodeURIComponent(notifDeleteMatch[1]!);
+        const dismissed = store.dismissNotification(notifId);
+        broadcastState();
+        return Response.json({ ok: true, dismissed });
+      }
+
+      const artifactMatch = pathname.match(/^\/api\/screens\/([^/]+)\/request-artifact$/);
+      if (req.method === "POST" && artifactMatch) {
+        const screenId = decodeURIComponent(artifactMatch[1]!);
+        const screen = store.getScreen(screenId);
+        if (!screen) {
+          return Response.json({ ok: false, error: "Screen not found" }, { status: 404 });
+        }
+        let body: { kind?: "diff" | "diagram"; itemId?: string } = {};
+        try {
+          body = (await req.json()) as typeof body;
+        } catch {
+          return Response.json({ ok: false, error: "Invalid JSON body" }, { status: 400 });
+        }
+        const kind = body.kind === "diagram" ? "diagram" : "diff";
+        const itemId = typeof body.itemId === "string" ? body.itemId.trim() : "";
+        const block = itemId && Array.isArray(screen.spec.blocks)
+          ? (screen.spec.blocks as PaletteBlock[]).find((b) => b.id === itemId)
+          : undefined;
+        const scopeLabel = block?.title?.trim() || screen.title;
+
+        const { userName } = loadConfig();
+        const prompt =
+          kind === "diff"
+            ? [
+                `mAIstro request from ${userName} on "${screen.title}" [${screen.id}]:`,
+                `Show the code change diff for "${scopeLabel}".`,
+                `Push a new mAIstro board with \`maistro show --workspace ${screen.workspace} --tag diff\` containing clean \`diff\` block(s) for the relevant changed files (keep each diff focused and scannable).`,
+              ].join("\n")
+            : [
+                `mAIstro request from ${userName} on "${screen.title}" [${screen.id}]:`,
+                `Create a concise summary & architecture changes diagram for "${scopeLabel}".`,
+                `Push a new mAIstro board with \`maistro show --workspace ${screen.workspace} --tag architecture\` containing:`,
+                `- A crisp summary \`card\` of what changed and why`,
+                `- A \`flow\` block with a clean \`mermaid\` diagram illustrating the architecture/data-flow changes.`,
+              ].join("\n");
+
+        // 1. Active CLI waiter
+        const waiters = cliWaiters.get(screenId);
+        if (waiters && waiters.size > 0) {
+          const response: ScreenResponse & { instruction?: string } = {
+            action: "execute",
+            selectedItems: itemId ? [itemId] : [],
+            instruction: prompt,
+            decisions: {},
+            checklists: {},
+            comments: {},
+            note: prompt,
+          };
+          cliWaiters.delete(screenId);
+          const out = JSON.stringify({ type: "answered", screenId, response });
+          for (const cliWs of waiters) {
+            try {
+              cliWs.send(out);
+              cliWs.close();
+            } catch {}
+          }
+          broadcastState();
+          return Response.json({ ok: true, dispatched: "waiter", kind, prompt });
+        }
+
+        // 2. Live original cmux agent
+        const cmuxSurfaceId = screen.provenance?.cmuxSurfaceId?.trim();
+        const cmuxWorkspaceId = screen.provenance?.cmuxWorkspaceId?.trim();
+        const cmuxBin = getCmuxBin();
+        if ((cmuxSurfaceId || cmuxWorkspaceId) && cmuxBin) {
+          const liveAgents = pollCmuxLiveAgents();
+          const liveMatch = liveAgents.find(
+            (a) =>
+              (cmuxSurfaceId && a.surfaceId === cmuxSurfaceId) ||
+              (!cmuxSurfaceId && cmuxWorkspaceId && a.workspaceId === cmuxWorkspaceId),
+          );
+          if (liveMatch) {
+            const cmuxEnv = { ...process.env, CMUX_QUIET: "1" };
+            const cmuxTarget = liveMatch.surfaceId || cmuxSurfaceId || liveMatch.workspaceId;
+            const harness = (liveMatch.agent || screen.provenance?.harness || "").toLowerCase();
+            const supportsCmuxHookWake = harness === "claude" || harness === "codex";
+            const res = supportsCmuxHookWake
+              ? Bun.spawnSync(
+                  [cmuxBin, "agent", "message", cmuxTarget, "--from", "maistro", "--", prompt],
+                  { timeout: 5000, stdout: "pipe", stderr: "pipe", env: cmuxEnv },
+                )
+              : Bun.spawnSync(
+                  [
+                    cmuxBin,
+                    "paste",
+                    ...(liveMatch.workspaceId ? ["--workspace", liveMatch.workspaceId] : []),
+                    ...(liveMatch.surfaceId ? ["--surface", liveMatch.surfaceId] : []),
+                    "--submit",
+                    "-",
+                  ],
+                  {
+                    timeout: 5000,
+                    stdin: new TextEncoder().encode(prompt),
+                    stdout: "pipe",
+                    stderr: "pipe",
+                    env: cmuxEnv,
+                  },
+                );
+            if (res.exitCode === 0) {
+              return Response.json({
+                ok: true,
+                dispatched: "cmux",
+                kind,
+                author: liveMatch.agent,
+                prompt,
+              });
+            }
+          }
+        }
+
+        // 3. Local git diff fallback when kind === "diff" and repoPath exists
+        if (kind === "diff" && screen.repoPath && existsSync(screen.repoPath)) {
+          const gitRes = Bun.spawnSync(["/usr/bin/git", "diff", "HEAD"], {
+            cwd: screen.repoPath,
+            timeout: 4000,
+            stdout: "pipe",
+            stderr: "pipe",
+          });
+          const rawDiff = gitRes.exitCode === 0 ? gitRes.stdout.toString().trim() : "";
+          if (rawDiff) {
+            const diffScreen = store.createScreen({
+              workspace: screen.workspace,
+              repoPath: screen.repoPath,
+              branch: screen.branch,
+              tag: "diff",
+              tags: ["diff"],
+              mode: "show",
+              spec: {
+                title: `Diff: ${scopeLabel}`,
+                subtitle: `Local git diff HEAD from ${screen.repoPath}`,
+                blocks: [
+                  {
+                    kind: "diff",
+                    id: "git-diff-head",
+                    title: "Working Tree Diff (HEAD)",
+                    path: screen.repoPath,
+                    diff: rawDiff.slice(0, 120_000),
+                  },
+                ],
+              },
+            });
+            store.addNotification({
+              kind: "created",
+              screenId: diffScreen.id,
+              workspace: diffScreen.workspace,
+              title: diffScreen.title,
+              message: "Generated local git diff",
+              author: "git",
+            });
+            broadcastState();
+            return Response.json({
+              ok: true,
+              dispatched: "local",
+              kind,
+              screenId: diffScreen.id,
+              workspace: diffScreen.workspace,
+            });
+          }
+        }
+
+        return Response.json({ ok: true, dispatched: "copied", kind, prompt });
+      }
+
+      if (req.method === "GET" && pathname === "/api/decisions") {
+        const workspace = url.searchParams.get("workspace") || undefined;
+        const q = url.searchParams.get("q") || undefined;
+        const limit = parseLimitParam(url.searchParams.get("limit"));
+        return Response.json({
+          ok: true,
+          decisions: store.searchDecisions({ workspace, q, limit }),
+        });
+      }
+
+      if (req.method === "GET" && pathname === "/api/export") {
+        const workspace = url.searchParams.get("workspace") || undefined;
+        const markdown = store.exportMarkdown(workspace);
+        if (url.searchParams.get("format") === "md") {
+          return new Response(markdown, {
+            headers: {
+              "Content-Type": "text/markdown; charset=utf-8",
+              "Cache-Control": "no-store",
+            },
+          });
+        }
+        return Response.json({ ok: true, markdown });
+      }
+
+      if (pathname.startsWith("/api/")) {
+        return Response.json({ ok: false, error: "Not found" }, { status: 404 });
+      }
+
+      const assetResponse = serveStaticAsset(pathname);
+      if (assetResponse) return assetResponse;
+
+      if (
+        pathname === "/" ||
+        pathname === "/inbox" ||
+        pathname === "/decisions" ||
+        pathname === "/w" ||
+        pathname.startsWith("/w/")
+      ) {
+        return serveSpaIndex();
+      }
+
+      return serveSpaIndex();
+    },
+    websocket: {
+      open(ws) {
+        if (ws.data.role === "browser") {
+          browserSockets.add(ws);
+          if (DEFAULT_PORT === 4747) {
+            pollCmuxLiveAgents();
+            lastLiveAgentsSig = liveAgentsSignature(cachedLiveAgents);
+          }
+          let focusId: string | undefined;
+          let focusWorkspace: string | undefined;
+          let chimeMode: "ask" | "show" | undefined;
+          if (
+            pendingBrowserChime &&
+            Date.now() - pendingBrowserChime.at < 15_000 &&
+            (ws.data.workspace === "*" || ws.data.workspace === pendingBrowserChime.workspace)
+          ) {
+            focusId = pendingBrowserChime.screenId;
+            focusWorkspace = pendingBrowserChime.workspace;
+            chimeMode = pendingBrowserChime.mode;
+            pendingBrowserChime = null;
+          }
+          ws.send(JSON.stringify(buildStatePayload(focusId, focusWorkspace, chimeMode)));
+        } else if (ws.data.role === "cli" && ws.data.screenId) {
+          const existing = store.getScreen(ws.data.screenId);
+          if (existing?.status === "answered" && existing.response) {
+            ws.send(JSON.stringify({ type: "answered", screenId: existing.id, response: existing.response }));
+            store.markDelivered(existing.id);
+            broadcastState();
+            ws.close();
+            return;
+          }
+          let set = cliWaiters.get(ws.data.screenId);
+          if (!set) {
+            set = new Set();
+            cliWaiters.set(ws.data.screenId, set);
+          }
+          set.add(ws);
+          broadcastState();
+        }
+      },
+      message(ws, raw) {
+        const text = typeof raw === "string" ? raw : new TextDecoder().decode(raw);
+        let msg: {
+          type?: string;
+          screenId?: string;
+          ids?: string[];
+          patch?: ScreenUpdatePatch;
+          workspace?: string;
+          minAgeMs?: number;
+          response?: ScreenResponse;
+          soundEnabled?: boolean;
+        };
+        try {
+          msg = JSON.parse(text) as typeof msg;
+        } catch {
+          return;
+        }
+
+        if (msg.type === "ping") {
+          ws.send(JSON.stringify({ type: "pong" }));
+          return;
+        }
+
+        if (msg.type === "subscribe") {
+          ws.data.workspace = normalizeSubscription(msg.workspace);
+          ws.send(JSON.stringify(buildStatePayload()));
+          return;
+        }
+
+        if (msg.type === "set_sound" && typeof msg.soundEnabled === "boolean") {
+          store.setSoundEnabled(msg.soundEnabled);
+          broadcastState();
+          return;
+        }
+
+        if (msg.type === "archive" && msg.screenId) {
+          const updated = store.setArchived(msg.screenId, true);
+          if (updated) broadcastState();
+          return;
+        }
+
+        if (msg.type === "unarchive" && msg.screenId) {
+          const updated = store.setArchived(msg.screenId, false);
+          if (updated) broadcastState();
+          return;
+        }
+
+        if (msg.type === "update_screen" && msg.screenId && msg.patch && typeof msg.patch === "object") {
+          const updated = store.updateScreen(msg.screenId, msg.patch);
+          if (updated) broadcastState();
+          return;
+        }
+
+        if (msg.type === "bulk_update" && Array.isArray(msg.ids) && msg.patch && typeof msg.patch === "object") {
+          const updated = store.bulkUpdateScreens(msg.ids, msg.patch);
+          if (updated.length > 0) broadcastState();
+          return;
+        }
+
+        if (msg.type === "prune_stale") {
+          const ids = store.pruneStalePending(getActiveWaiterIds(), {
+            minAgeMs: typeof msg.minAgeMs === "number" ? msg.minAgeMs : undefined,
+            workspace: typeof msg.workspace === "string" ? msg.workspace : undefined,
+          });
+          if (ids.length > 0) broadcastState();
+          return;
+        }
+
+        if (msg.type === "answer" && msg.screenId && msg.response) {
+          const updated = store.answerScreen(msg.screenId, msg.response);
+          if (!updated || !updated.response) return;
+
+          const waiters = cliWaiters.get(msg.screenId);
+          if (waiters && waiters.size > 0) {
+            cliWaiters.delete(msg.screenId);
+            store.markDelivered(updated.id);
+            const out = JSON.stringify({
+              type: "answered",
+              screenId: updated.id,
+              response: updated.response,
+            });
+            for (const cliWs of waiters) {
+              try {
+                cliWs.send(out);
+                cliWs.close();
+              } catch {}
+            }
+          }
+
+          broadcastState();
+        }
+      },
+      close(ws) {
+        if (ws.data.role === "browser") {
+          browserSockets.delete(ws);
+        } else if (ws.data.role === "cli" && ws.data.screenId) {
+          const set = cliWaiters.get(ws.data.screenId);
+          if (set && set.delete(ws)) {
+            if (set.size === 0) cliWaiters.delete(ws.data.screenId);
+            broadcastState();
+          }
+        }
+      },
+    },
+  });
+} catch (err) {
+  // Handle race where two processes spawn the daemon at the exact same moment
+  const code = (err as { code?: string })?.code;
+  if (code === "EADDRINUSE") {
+    try {
+      const res = await fetch(`http://127.0.0.1:${DEFAULT_PORT}/api/status`, { signal: AbortSignal.timeout(800) });
+      if (res.ok) {
+        try {
+          store.close();
+        } catch {}
+        process.exit(0);
+      }
+    } catch {}
+  }
+  throw err;
+}
+
+// Keep CLI waiters alive across hours of idle think-time with a 25s heartbeat
+setInterval(() => {
+  for (const set of cliWaiters.values()) {
+    for (const ws of set) {
+      try {
+        ws.send(JSON.stringify({ type: "heartbeat" }));
+      } catch {}
+    }
+  }
+}, 25_000);
+
+console.log(`[maistro daemon v${PALETTE_VERSION}] listening on http://127.0.0.1:${server.port}`);

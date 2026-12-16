@@ -1,0 +1,96 @@
+---
+name: maistro
+version: 1.0.0
+description: mAIstro — persistent, zero-token WebSocket agent orchestration inbox and SQLite decision ledger (CLI: `maistro`) for interactive decisions, architecture reviews, audits, plans, flow diagrams, inline Q&A, and code diffs. Use instead of writing long Markdown responses/artifacts or multi-part terminal questions whenever presenting structured findings or asking the user to make design/plan decisions.
+---
+
+# `mAIstro` (v1.0.0)
+
+`mAIstro` (`maistro`) is a persistent local daemon (`http://127.0.0.1:4747`) with a workspace-scoped triage inbox (`/w/<workspace>/<screenId>`) and a durable SQLite decision ledger (`~/.local/state/maistro/palette.db`).
+
+- **Never generate custom HTML/CSS/JS** — pipe compact JSON specs into `maistro ask` or `maistro show`.
+- **Prefer `ask` for anything actionable:** Use `maistro ask` (backgrounded cleanly when supported by your harness) whenever the user might pick options, comment, or click **Execute / Execute Selected**. Reserve `show` strictly for passive read-only status boards (or attach `maistro wait <screenId>` in the background to receive item executions on a `show` screen).
+- **Two-layer screen model (Context vs. Tasks):** Use `task` (or `choice` / `checklist` / `diff`) for executable work, bugs, or fixes, and `card` / `metrics` / `table` / `flow` / `code` / `compare` for read-only context/findings. Never emit bugs or concrete fixes as passive `card` blocks and then duplicate them in a checklist at the bottom. Any block accepts `actionable: true | false` to override its default section, and the user can attach pasted screenshots whose local file paths appear in responses/prompts (inspect them with `read_file`). **Do not embed large `diff` blocks by default** in status or review screens — summarize changes concisely in a `task`/`card` block, and only push `diff` blocks when the user explicitly asks or clicks **Request Diff**.
+- **Always pass provenance:** Always pass `--model "<model>" --effort "<effort>"` (or set `"model"` / `"effort"` in the JSON spec) on `ask` and `show` so the user sees which model & effort created every inbox message. Git repo, branch, cwd, harness, and cmux context are auto-captured.
+- **Stages & completion reporting (REQUIRED):** Items and screens move through stages: **Inbox** (`pending` / `shown` / `answered`) → **Queued** (`queued`) → **In Progress** (`running`) → **To Review** (`review`) → **Waiting** (`waiting`, delegated/blocked) / **Filed** (`filed`, done for now / reference) / **Done** (`done`) (plus `failed`, `deferred`, `superseded`, `dismissed`, and orthogonal `archived`). **Whenever you finish executing a dispatched item or screen, ALWAYS report the completion stage back to mAIstro** so it does not stay stuck in `In Progress` (pass no `itemId`s to `maistro review <screenId>` or include every dispatched `itemId`, plus `maistro update <screenId> --status review` when transitioning the whole screen), and **ALWAYS attach deliverables additively via `--artifact <absPath>` / `maistro artifact add`** (never replacing earlier briefs/docs):
+  - **PR links (first-class, additive — never replaces docs/briefs):** Whenever work opens a GitHub PR, attach it via `maistro pr add <screenId> <prUrl> [--title "<short title>"] [--status open|draft|merged|closed]` (or `--pr <prUrl>` on `review`/`done`/`update`). Sub-items inherit the screen-level PR automatically; pass `--block <itemId>` on `maistro pr add` when a specific task has its own PR (which supersedes the screen-level PR for that task).
+  - Ready for the user's review (default for code/plan/doc work): `maistro review <screenId> [itemId...] --note "<brief summary>" [--artifact <absPath>]`
+  - Fully finished (no review needed): `maistro done <screenId> [itemId...] --note "<brief summary>" [--artifact <absPath>]`
+  - Delegated / waiting on someone else: `maistro waiting <screenId> [--note "<who/what>"]`
+  - Done for now / kept for reference: `maistro file <screenId> [--note "<summary>"]`
+  - Blocked/failed: `maistro item-state <screenId> <itemId> failed --note "<reason>"`
+  - Attach/unlink local file or URL anytime: `maistro artifact add <screenId> <absPath> [--title "<label>"] [--block <itemId>]`
+  - Attach/unlink PR anytime (separate from artifacts): `maistro pr add <screenId> <prUrl> [--title "<label>"] [--block <itemId>] [--status open|draft|merged|closed]` / `maistro pr remove <screenId> <prIdOrUrl>`
+- **Optional screen priority:** Set `--priority p0|p1|p2|p3` on `ask`/`show`/`update` (or `"priority": "p1"` in the JSON spec). Explicit screen priority takes precedence over item priorities in Inbox sorting.
+- **Zero timeout, zero idle tokens:** `maistro ask` waits over a heartbeat WebSocket until the user submits or triggers execution, then prints `{ screenId, workspace, action?, selectedItems?, starredItems?, decisions, checklists, comments, note }` to stdout and exits `0`. `action` may be `"execute"`, `"execute_selected"`, `"research"`, `"review"`, or `"question"` (when `"question"`, post your answer back into the thread with `maistro reply <screenId> <itemId> --message-id <replyMessageId> "<answer>"`).
+
+## Reference Files (Read On Demand)
+
+| File | When to Read |
+| --- | --- |
+| [references/components.md](references/components.md) | Building a screen spec: schema & examples for all 10 block kinds (`card`, `task`, `choice`, `checklist`, `flow`, `diff`, `code`, `table`, `metrics`, `compare`), inline & line-level comments, and `validate`. |
+| [references/patterns.md](references/patterns.md) | Copy-paste JSON recipes for Architecture Decision Gates, Code/Diff Reviews, Audit & Metrics Reports, and Implementation Plan Approvals. |
+| [references/history-and-resume.md](references/history-and-resume.md) | Screen lifecycle states, persistent notes, triage commands (`update`, `move`, `dismiss`), crash recovery (`--undelivered`, `wait`, `get --mark-delivered`), exporting to `docs/decisions.md`, and read-only SQLite inspection. |
+
+## Core CLI Commands
+
+```bash
+# Push interactive decision screen & wait for Submit
+maistro ask [file|-] [--workspace <slug>] [--tag <label>] [--priority p0|p1|p2|p3] [--artifact <path>] [--model <name>] [--effort <level>] [--harness <name>] [--session <id>] [--open] [--silent]
+
+# Push non-blocking visual board & exit 0 immediately
+maistro show [file|-] [--workspace <slug>] [--tag <label>] [--priority p0|p1|p2|p3] [--artifact <path>] [--model <name>] [--effort <level>] [--harness <name>] [--session <id>] [--open] [--silent]
+
+# Validate a JSON spec locally before pushing (exits 0 if valid, 1 with issues JSON)
+maistro validate [file|-]
+
+# Report stage completion after executing dispatched items (ALWAYS call when done, with --artifact for created docs!)
+maistro review <screenId> [itemId...] [--note "<summary>"] [--artifact <path>...]
+maistro done <screenId> [itemId...] [--note "<summary>"] [--artifact <path>...]
+maistro waiting <screenId...> [--note "<summary>"]
+maistro file <screenId...> [--note "<summary>"]
+maistro artifact add <screenId> <path> [--title "<label>"] [--block <itemId>]
+maistro artifact remove <screenId> <artifactIdOrPath>
+maistro pr add <screenId> <prUrl> [--title "<label>"] [--block <itemId>] [--status open|draft|merged|closed]
+maistro pr remove <screenId> <prIdOrUrl>
+maistro item-state <screenId> <itemId> <running|queued|review|done|failed|deferred|clear> [--note "<summary>"]
+maistro reply <screenId> <itemId> [--message-id <id>] [--author <name>] "<answer>"
+
+# Browse ledger, triage, prune stale waiters & recover answers
+maistro history [--workspace <slug>] [--tag <tag>] [--status pending|answered|shown|review|waiting|filed|done|superseded|dismissed] [--undelivered] [--limit N] [--json]
+maistro get <screenId> [--mark-delivered] [--json]
+maistro wait <screenId>
+maistro update <screenId> [--title T] [--workspace W] [--status ...] [--priority p0|p1|p2|p3|clear] [--artifact <path>...] [--remove-artifact <id|path>...] [--add-tag T] [--remove-tag T] [--note N] [--superseded-by ID] [--archive|--unarchive]
+maistro move <screenId...> --workspace <slug>
+maistro dismiss <screenId...>
+maistro prune-stale [--workspace <slug>] [--min-age-ms <N>] [--json]
+maistro search <query> [--workspace <slug>] [--limit N] [--json]
+maistro export [--workspace <slug>]
+```
+
+## Minimal `ask` Example
+
+```bash
+maistro ask --model "claude-sonnet-4-6" --effort "high" <<'EOF'
+{
+  "title": "Storage Strategy",
+  "subtitle": "Pick an option or click 💬 Comment on any block.",
+  "submitLabel": "Lock Decision ⚡",
+  "blocks": [
+    {
+      "kind": "choice",
+      "id": "store",
+      "title": "Persistence Layer",
+      "options": [
+        { "value": "sqlite", "label": "SQLite (WAL)", "hint": "Zero external deps", "recommended": true },
+        { "value": "postgres", "label": "Postgres", "hint": "Shared multi-writer" }
+      ]
+    }
+  ]
+}
+EOF
+```
+
+## Communication Rule with the User
+
+When pushing a screen to `maistro`, keep your terminal/chat reply to **1–4 short lines** (point to what is on mAIstro; never duplicate the Markdown content in chat).
