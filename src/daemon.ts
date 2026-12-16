@@ -98,7 +98,14 @@ function dispatchToCmux(
   });
 }
 
+function standaloneAgent() {
+  const claude = resolveBin("claude");
+  if (claude) return { author: "claude", bin: claude };
+  const codex = resolveBin("codex");
+  return codex ? { author: "codex", bin: codex } : null;
+}
 async function runStandaloneQuestion(
+  { author, bin }: NonNullable<ReturnType<typeof standaloneAgent>>,
   screen: ScreenRecord,
   itemId: string,
   question: string,
@@ -143,31 +150,9 @@ async function runStandaloneQuestion(
   );
   const fullPrompt = contextParts.join("\n");
 
-  const claudeBin = resolveBin("claude");
-  const codexBin = resolveBin("codex");
-
-  let cmd: string[] | null = null;
-  let author = "claude";
-  if (claudeBin) {
-    cmd = [claudeBin, "-p", fullPrompt, "--permission-mode", "plan", "--output-format", "text"];
-    author = "claude";
-  } else if (codexBin) {
-    cmd = [codexBin, "exec", "--sandbox", "read-only", fullPrompt];
-    author = "codex";
-  }
-
-  if (!cmd) {
-    store.upsertThreadReply(
-      screen.id,
-      itemId,
-      replyId,
-      "No local `claude` or `codex` CLI found to answer standalone questions.",
-      false,
-      "system",
-    );
-    broadcastState();
-    return;
-  }
+  const cmd = author === "claude"
+    ? [bin, "-p", fullPrompt, "--permission-mode", "plan", "--output-format", "text"]
+    : [bin, "exec", "--sandbox", "read-only", fullPrompt];
 
   try {
     const proc = Bun.spawn(cmd, {
@@ -848,6 +833,7 @@ function broadcastState(focusId?: string, focusWorkspace?: string, chimeMode?: "
 }
 
 function serveStaticAsset(pathname: string): Response | null {
+  if (pathname === "/index.html") return serveSpaIndex();
   if (pathname === "/" || pathname.startsWith("/api/") || pathname === "/ws") return null;
   let decoded: string;
   try {
@@ -876,13 +862,12 @@ function serveStaticAsset(pathname: string): Response | null {
 
 function serveSpaIndex(): Response {
   const indexPath = join(UI_DIST_DIR, "index.html");
-  if (existsSync(indexPath)) {
-    return new Response(Bun.file(indexPath), {
-      headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" },
-    });
-  }
-  return new Response(FALLBACK_HTML, {
-    headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" },
+  return new Response(existsSync(indexPath) ? Bun.file(indexPath) : FALLBACK_HTML, {
+    headers: {
+      "Content-Type": "text/html; charset=utf-8",
+      "Cache-Control": "no-store",
+      "Content-Security-Policy": "frame-ancestors 'none'",
+    },
   });
 }
 
@@ -902,8 +887,21 @@ try {
     hostname: "127.0.0.1",
     port: DEFAULT_PORT,
     async fetch(req, srv) {
+      // Browser actions and WebSocket upgrades must come from this exact UI.
+      // Local Bun clients omit both Origin and Fetch Metadata.
       const url = new URL(req.url);
       const { pathname } = url;
+      const protectedRoute = pathname === "/ws" || pathname.startsWith("/api/");
+      const host = req.headers.get("host");
+      const origin = req.headers.get("origin");
+      const site = req.headers.get("sec-fetch-site");
+      if (
+        (host !== `127.0.0.1:${srv.port}` && host !== `localhost:${srv.port}`) ||
+        (origin !== null && origin !== `http://${host}`) ||
+        (protectedRoute && site !== null && site !== "same-origin" && site !== "none")
+      ) {
+        return new Response("Forbidden", { status: 403 });
+      }
 
       if (pathname === "/ws") {
         const role = url.searchParams.get("role") === "cli" ? "cli" : "browser";
@@ -1897,6 +1895,7 @@ try {
           question?: string;
           attachments?: AttachmentRef[];
           mode?: "auto" | "waiter" | "standalone";
+          confirmedProvider?: string;
         } = {};
         try {
           body = (await req.json()) as typeof body;
@@ -1910,7 +1909,7 @@ try {
           return Response.json({ ok: false, error: "Missing itemId or question" }, { status: 400 });
         }
 
-        const { userName } = loadConfig();
+        const { userName, standaloneQA } = loadConfig();
         const now = Date.now();
         const userMsg: ThreadMessage = {
           id: `m_${now.toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
@@ -1921,11 +1920,11 @@ try {
           createdAt: now,
         };
         const replyId = `r_${now.toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
-        store.appendThreadMessage(screenId, itemId, userMsg);
 
         const waiters = cliWaiters.get(screenId);
         const useWaiter = body.mode !== "standalone" && Boolean(waiters && waiters.size > 0);
         if (useWaiter && waiters) {
+          store.appendThreadMessage(screenId, itemId, userMsg);
           const author = screen.provenance?.harness || "agent";
           store.upsertThreadReply(screenId, itemId, replyId, "", true, author);
           const replyCommand = `maistro reply ${screenId} ${itemId} --message-id ${replyId} --author ${author} "<your concise markdown answer>"`;
@@ -2003,6 +2002,7 @@ try {
             });
 
             if (res.exitCode === 0) {
+              store.appendThreadMessage(screenId, itemId, userMsg);
               store.upsertThreadReply(screenId, itemId, replyId, "", true, author);
               broadcastState();
               return Response.json({ ok: true, mode: "cmux", replyId, author });
@@ -2010,12 +2010,24 @@ try {
           }
         }
 
-        // Fallback: standalone fast read-only Q&A streaming directly into the thread
-        store.upsertThreadReply(screenId, itemId, replyId, "", true, "claude");
+        if (!standaloneQA || body.mode === "waiter") {
+          return Response.json({ ok: false, error: "Original agent unavailable. Standalone Q&A is disabled." }, { status: 409 });
+        }
+        const agent = standaloneAgent();
+        if (!agent) {
+          return Response.json({ ok: false, error: "No local Claude or Codex CLI found." }, { status: 503 });
+        }
+        if (body.mode !== "standalone" || body.confirmedProvider !== agent.author) {
+          return Response.json({
+            ok: false, confirmProvider: agent.author, error: "Standalone Q&A requires confirmation.",
+          }, { status: 409 });
+        }
+        store.appendThreadMessage(screenId, itemId, userMsg);
+        store.upsertThreadReply(screenId, itemId, replyId, "", true, agent.author);
         broadcastState();
-        const latestScreen = store.getScreen(screenId) ?? screen;
-        void runStandaloneQuestion(latestScreen, itemId, question || "Please inspect the attached image(s).", replyId, attachments);
-        return Response.json({ ok: true, mode: "standalone", replyId });
+        // Use the pre-send snapshot so the current question appears only once.
+        void runStandaloneQuestion(agent, screen, itemId, question || "Please inspect the attached image(s).", replyId, attachments);
+        return Response.json({ ok: true, mode: "standalone", replyId, author: agent.author });
       }
 
       const replyMatch = pathname.match(/^\/api\/screens\/([^/]+)\/reply$/);

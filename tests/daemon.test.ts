@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { Subprocess } from "bun";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -187,6 +187,21 @@ describe("maistro daemon", () => {
     });
     expect(body.pid).toBeGreaterThan(0);
     expect(body.uptimeMs).toBeGreaterThanOrEqual(0);
+  });
+
+  test("restricts HTTP and WebSocket requests to the inbox origin", async () => {
+    const status = (headers: HeadersInit) => fetch(`${baseHttp}/api/status`, { headers });
+    expect((await status({ origin: baseHttp })).status).toBe(200);
+    expect((await status({ host: `untrusted.invalid:${port}` })).status).toBe(403);
+    expect((await status({ "sec-fetch-site": "same-site" })).status).toBe(403);
+    const link = await fetch(`${baseHttp}/w/demo`, { headers: { "sec-fetch-site": "cross-site" } });
+    expect(link.status).toBe(200);
+    expect(link.headers.get("content-security-policy")).toContain("frame-ancestors 'none'");
+    for (const origin of ["null", "https://untrusted.invalid", "http://127.0.0.1:1234"]) {
+      expect((await status({ origin })).status).toBe(403);
+      const res = await fetch(`${baseHttp}/ws`, { headers: { origin, upgrade: "websocket" } });
+      expect(res.status).toBe(403);
+    }
   });
 
   test("POST /api/screens supports silent show and ask screens with workspace URLs", async () => {
@@ -1138,6 +1153,48 @@ describe("maistro daemon", () => {
     stoppedCleanly = true;
     expect(exitCode).toBe(0);
   });
+});
+
+test("standalone Q&A requires matching consent before writing or sending", async () => {
+  const home = mkdtempSync(join(tmpdir(), "maistro-qa-"));
+  const port = await getFreePort();
+  const base = `http://127.0.0.1:${port}/api/screens`;
+  const config = join(home, ".config", "maistro");
+  mkdirSync(config, { recursive: true });
+  writeFileSync(join(home, "claude"), "#!/bin/sh\necho mock-answer\n", { mode: 0o700 });
+  const proc = await spawnTestDaemon(port, { HOME: home, PATH: home });
+  try {
+    const created = await fetch(base, {
+      method: "POST",
+      body: JSON.stringify({ mode: "show", silent: true, spec: {
+        title: "Private", blocks: [{ kind: "card", id: "item", title: "Question" }],
+      } }),
+    });
+    const { id } = await created.json() as { id: string };
+    const ask = (mode = "auto", confirmedProvider?: string) => fetch(`${base}/${id}/ask-item`, {
+      method: "POST",
+      body: JSON.stringify({ itemId: "item", question: "Hello", mode, confirmedProvider }),
+    });
+    const thread = async () => {
+      const { screen } = await (await fetch(`${base}/${id}`)).json() as { screen: ScreenRecord };
+      return screen.itemThreads?.item ?? [];
+    };
+    expect(await (await ask()).json()).toMatchObject({ ok: false, confirmProvider: "claude" });
+    expect((await ask("standalone", "codex")).status).toBe(409);
+    writeFileSync(join(config, "config.json"), '{"standaloneQA":false}');
+    expect((await ask("standalone", "claude")).status).toBe(409);
+    expect(await thread()).toHaveLength(0);
+    writeFileSync(join(config, "config.json"), '{}');
+    expect((await ask("standalone", "claude")).status).toBe(200);
+    for (let i = 0; i < 40 && !(await thread()).some(m => m.text === "mock-answer"); i++) {
+      await Bun.sleep(25);
+    }
+    expect((await thread()).map(m => m.text)).toEqual(["Hello", "mock-answer"]);
+  } finally {
+    proc.kill();
+    await proc.exited;
+    rmSync(home, { recursive: true, force: true });
+  }
 });
 
 describe("maistro SQLite persistence and decision ledger", () => {

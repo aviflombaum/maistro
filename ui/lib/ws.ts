@@ -459,13 +459,21 @@ export async function askItemQuestion(
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
     });
-    return (await res.json()) as {
-      ok: boolean;
-      mode?: "waiter" | "cmux" | "standalone";
-      replyId?: string;
-      author?: string;
-      error?: string;
-    };
+    const result = await res.json() as { ok: boolean; confirmProvider?: string };
+    const provider = result.confirmProvider;
+    if (res.status !== 409 || (provider !== "claude" && provider !== "codex")) return result;
+    const name = provider === "claude" ? "Claude" : "Codex";
+    if (!window.confirm(
+      `Your original agent is unavailable. Send this question to a new ${name} session?\n\n` +
+      `${name} receives your question, name, workspace, item details, thread history and attachment paths. ` +
+      "It can read project files and attachments. That content may leave your Mac.\n\nCancel to keep your draft."
+    )) return { ok: false, error: "Question canceled. Draft kept." };
+    const confirmed = await fetch(`/api/screens/${encodeURIComponent(screenId)}/ask-item`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ...payload, mode: "standalone", confirmedProvider: provider }),
+    });
+    return await confirmed.json();
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : "Network error" };
   }

@@ -51,7 +51,7 @@ Run `maistro doctor` anytime to verify your environment.
 - **🧩 10 Interactive Block Primitives:** `choice`, `checklist`, `task`, `diff` (`@pierre/diffs` with click-to-comment on any line), `code`, `compare`, `flow` (Mermaid), `table`, `metrics`, and `card`.
 - **🔄 End-to-End Stage Pipeline:** `Inbox` → `Queued` → `In Progress` → `To Review` (with attached artifacts & first-class GitHub PR links) → `Done`, with automatic stage promotion in SQLite.
 - **⚡ Built for `cmux`:** Live Agents sidebar polling active `cmux` sessions, 1-click jump to workspace/pane, and direct prompt dispatch back to the originating agent.
-- **🗄️ Local-First SQLite Decision Ledger:** Every choice, checklist, inline diff comment, and note is indexed in `~/.local/state/maistro/palette.db` (WAL mode) — zero cloud, zero auth, zero telemetry.
+- **🗄️ Local-First SQLite Decision Ledger:** Every choice, checklist, inline diff comment, and note is indexed in `~/.local/state/maistro/palette.db` (WAL mode). The ledger stays on your Mac. See below for what agents receive.
 
 ---
 
@@ -129,6 +129,12 @@ EOF
 ---
 
 ## ⚙️ Configuration
+
+### Inbox privacy
+
+The daemon listens on loopback. It checks the host and browser origin for HTTP and WebSocket requests. Local programs without browser headers remain trusted. Keep the port private.
+
+Inline questions go to the waiting or live agent first. If neither is available, mAIstro asks before starting a new Claude or Codex session for each question. The CLI receives your name, workspace, branch, item details, prior thread, question and attachment paths. It can read project files and attachments, and its provider may process that content off-device. Cancel to keep the draft, or set `"standaloneQA": false` in the config below to disable this fallback.
 
 Minimal local config lives at `~/.config/maistro/config.json` (created automatically by `maistro setup`):
 
