@@ -16,13 +16,15 @@
 
 ---
 
-Stop reading walls of terminal Markdown or answering 5-part CLI prompts. Coding agents pipe compact JSON specs into `maistro ask` (waiting at **zero idle tokens** over a local WebSocket), you triage choices, checklists, and line-level diffs in a **608 KB native macOS app**, and approved work dispatches straight back into your live **`cmux`** session.
+Stop reading walls of terminal Markdown or answering 5-part CLI prompts. Coding agents pipe compact JSON specs into `maistro ask` (waiting at **zero idle tokens** over a local WebSocket), you triage choices, checklists, and line-level diffs in a **native macOS app**, and approved work dispatches straight back into your live **`cmux`** session.
 
 ![mAIstro 3-pane orchestration inbox with choices and checklists](docs/assets/maistro-hero.png)
 
 ---
 
 ## ⚡ 60-Second Omakase Install
+
+See the [changelog](CHANGELOG.md) for changes since the last release.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/aviflombaum/maistro/main/scripts/install.sh | bash
@@ -55,7 +57,7 @@ To change ports, edit `port` in the config below and rerun `maistro setup`. Setu
 
 ## 🎯 Highlights
 
-- **🖥️ 608 KB Native macOS App Shell (`mAIstro.app`):** Frameless AppKit + `WKWebView` wrapper compiled with `swiftc` (zero Chromium/Electron bloat), native dark/light theme sync, live Dock unread badge, `maistro://` deep links, and a macOS **Menu Bar status item** (`wand.and.stars` + live pending count).
+- **🖥️ Native macOS App Shell (`mAIstro.app`):** Frameless AppKit + `WKWebView` wrapper compiled with `swiftc` (zero Chromium/Electron bloat), native dark/light theme sync, live Dock unread badge, `maistro://` deep links, and a macOS **Menu Bar status item** (`wand.and.stars` + live pending count).
 - **🧩 10 Interactive Block Primitives:** `choice`, `checklist`, `task`, `diff` (`@pierre/diffs` with click-to-comment on any line), `code`, `compare`, `flow` (Mermaid), `table`, `metrics`, and `card`.
 - **🔄 End-to-End Stage Pipeline:** `Inbox` → `Queued` → `In Progress` → `To Review` (with attached artifacts & first-class GitHub PR links) → `Done`, with automatic stage promotion in SQLite.
 - **⚡ Built for `cmux`:** Live Agents sidebar polling active `cmux` sessions, 1-click jump to workspace/pane, and direct prompt dispatch back to the originating agent.
@@ -88,7 +90,7 @@ Coding Agent (Claude Code · Codex · Antigravity · any CLI)
 Local Bun Daemon (127.0.0.1:4747 · LaunchAgent dev.maistro.daemon)
   ├──► SQLite Decision Ledger (~/.local/state/maistro/palette.db)
   ├──► cmux Live Agents Poller & Prompt Dispatcher
-  └──► WebSocket Broadcast ──► mAIstro.app (608 KB Swift + WKWebView)
+  └──► WebSocket Broadcast ──► mAIstro.app (Swift + WKWebView)
 ```
 
 ---
@@ -124,15 +126,19 @@ EOF
 
 | Command | Description |
 | --- | --- |
-| `maistro setup [--omakase] [--dry-run] [--no-open] [--no-starter-skills]` | Interactive Omakase / Configure setup wizard |
+| `maistro setup [--omakase] [--dry-run] [--no-open] [--no-starter-skills] [--prompt-routing \| --no-prompt-routing]` | Interactive Omakase / Configure setup wizard |
 | `maistro doctor [--json] [--strict]` | Health check for macOS, `cmux`, daemon, `mAIstro.app`, and skills |
 | `maistro ask [file\|-]` | Push interactive decision screen & wait for submit over WebSocket |
 | `maistro show [file\|-]` | Push non-blocking visual board & exit immediately |
+| `maistro jobs [--screen <id>] [--json]` | Inspect durable dispatch jobs |
+| `maistro claim <jobId>` | Claim the requested job and print its instructions |
+| `maistro start <id> [items...]` | Mark work approved in chat as running |
+| `maistro completions [zsh \| bash \| fish]` | Print shell completions |
 | `maistro review <id> [items...]` | Move screen/items to **To Review** (`--note`, `--artifact`, `--pr`) |
 | `maistro done <id> [items...]` | Mark screen/items **Done** |
 | `maistro open [workspace]` | Ensure daemon is running & focus `mAIstro.app` (or browser) |
 | `maistro history \| search \| export` | Browse, search, or export the SQLite decision ledger to Markdown |
-| `maistro install \| uninstall \| upgrade` | Install, remove, or rebuild & reload the persistent macOS LaunchAgent + app |
+| `maistro install \| uninstall \| upgrade` | Manage the service. Source upgrade rebuilds the checkout without pulling. Packaged upgrade directs you to the updater |
 | `maistro status \| stop \| logs \| version` | Inspect daemon status, stop daemon, tail daemon logs, or print version |
 
 ---

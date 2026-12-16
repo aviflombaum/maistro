@@ -3,7 +3,7 @@
   "configVersion": 1,
   "workspaces": {
     "": {
-      "name": "avi-palette",
+      "name": "maistro",
       "dependencies": {
         "@pierre/diffs": "^1.7.3",
         "@radix-ui/react-checkbox": "^1.4.4",

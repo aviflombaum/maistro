@@ -2,6 +2,7 @@
 # Test a detached copy with no Bun, checkout, user state or registered agent.
 set -euo pipefail
 image=${1:?Pass a DMG path}
+expected=$(basename "$image" | sed -E 's/^mAIstro-([0-9]+\.[0-9]+\.[0-9]+)-(arm64|x64)\.dmg$/\1/')
 work=$(mktemp -d /tmp/maistro.XXXXXXXX)
 mount=$work/mount
 hdiutil attach -readonly -nobrowse -mountpoint "$mount" "$image"
@@ -15,6 +16,8 @@ export HOME="$work" PATH=/usr/bin:/bin MAISTRO_PORT=$((48000 + RANDOM % 10000))
 export MAISTRO_NO_OPEN=1 MAISTRO_DISABLE_POLL=1 MAISTRO_STATE_DIR="$work/state"
 bin="$work/mAIstro.app/Contents/MacOS"
 ln -s "$bin/maistro-cli" "$work/maistro"
+test "$(./maistro version)" = "$expected"
+test "$(plutil -extract CFBundleShortVersionString raw mAIstro.app/Contents/Info.plist)" = "$expected"
 ./maistro setup --omakase --dry-run --no-open | grep 'Preview only'
 "$bin/maistro-daemon" > daemon.log 2>&1 &
 pid=$!

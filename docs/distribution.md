@@ -28,3 +28,18 @@ Use a clean checkout on each supported CPU. Run `bun install --frozen-lockfile`,
 The bundled app keeps the existing per-user LaunchAgent model. It compares the running build, PID and private socket and attempts to restore the old plist on failed registration. A service too old to report job counts must be manually drained and unloaded before migration. Keep source checkouts and existing CLI links until the new install is verified. Use `type -a maistro` to resolve shadowing. Existing authored skills are preserved.
 
 For a bad rollout, stop advertising it and point latest at the previous good release. Quit the app, confirm jobs have drained, unregister the bundled service with its own CLI and replace the app with the compatible previous version. Open the restored copy. Preserve live data. SQLite snapshots and prior plists under the state directory’s backups folder are for deliberate recovery only. Never copy an older database over newer decisions. If the old build cannot use the current schema, ship a forward fix.
+
+## Candidate rehearsal in Tart
+
+On an Apple silicon host with [Tart](https://github.com/openai/tart/blob/main/docs/quick-start.md), keep a clean, powered-off macOS template. Create it from an Apple restore image with `tart create --from-ipsw=latest maistro-clean`, finish Setup Assistant once with `tart run maistro-clean`, then shut it down. A prebuilt vanilla image is an alternative for automated smoke checks. Record the image and OS, verify no developer tools or prior install are present and use a disposable copy for each scenario.
+
+```bash
+tart clone maistro-clean maistro-candidate
+tart run maistro-candidate
+```
+
+Test the package before installing any development tools. Check the version, CLI path, persistent inbox after restart and a real claim with cmux. Test a source install and migration in another clone. Never copy a real ledger, personal logins or signing keys to the guest. A local ad hoc build can test packaging. Only a browser download of the signed and notarized candidate tests the actual Gatekeeper experience.
+
+## Notes and version checks
+
+Keep the current version in package.json. During preparation use a numbered changelog section marked Unreleased. Finalize its date before tagging. CI checks version metadata, and the protected job rejects a tag that does not match a dated top entry. Use the artifact’s release-notes.md for the GitHub release. Sparkle embeds the same entry as HTML. The workflow run number is the independent increasing build number.

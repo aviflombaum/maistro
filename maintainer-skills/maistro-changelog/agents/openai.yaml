@@ -1,0 +1,4 @@
+interface:
+  display_name: "mAIstro Changelog"
+  short_description: "Reconcile release notes and docs with merged changes"
+  default_prompt: "Use $maistro-changelog to reconcile changes since the last tag."

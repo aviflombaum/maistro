@@ -17,6 +17,7 @@ sign() {
   codesign --force --options runtime --timestamp --sign "$DEVELOPER_ID" "$@"
 }
 app=dist/mAIstro.app
+test "$(plutil -extract CFBundleVersion raw "$app/Contents/Info.plist")" = "$GITHUB_RUN_NUMBER"
 framework=$app/Contents/Frameworks/Sparkle.framework
 nested=$framework/Versions/B
 for item in "$nested"/XPCServices/*.xpc "$nested/Autoupdate" "$nested/Updater.app" "$framework"; do
@@ -36,7 +37,10 @@ xcrun stapler validate "$image"
 mkdir release
 mv "$image" release/
 arch=$(bun -p 'process.arch')
-printf %s "$SPARKLE_PRIVATE_KEY" | dist/sparkle/bin/generate_appcast --ed-key-file - \
+notes="release/$(basename "$image" .dmg).html"
+bun scripts/release.ts --html > "$notes"
+printf %s "$SPARKLE_PRIVATE_KEY" | dist/sparkle/bin/generate_appcast --embed-release-notes --ed-key-file - \
   --download-url-prefix "https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/" \
   -o "release/appcast-$arch.xml" release
 grep -q 'sparkle:edSignature=' "release/appcast-$arch.xml"
+grep -q '<description>' "release/appcast-$arch.xml"

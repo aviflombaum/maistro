@@ -16,6 +16,8 @@ bash scripts/dmg.sh
 image="mAIstro-$(bun -p 'require("./package.json").version')-$(bun -p 'process.arch').dmg"
 mkdir "$scratch/feed"
 cp "dist/$image" "$scratch/feed/"
-dist/sparkle/bin/generate_appcast --ed-key-file - --download-url-prefix https://example.invalid/ \
+bun scripts/release.ts --html > "$scratch/feed/${image%.dmg}.html"
+dist/sparkle/bin/generate_appcast --embed-release-notes --ed-key-file - --download-url-prefix https://example.invalid/ \
   -o "$scratch/feed/appcast.xml" "$scratch/feed" < "$scratch/seed"
 grep -q 'sparkle:edSignature=' "$scratch/feed/appcast.xml"
+grep -q '<description>' "$scratch/feed/appcast.xml"

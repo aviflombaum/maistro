@@ -1,0 +1,4 @@
+interface:
+  display_name: "mAIstro Release"
+  short_description: "Prepare and verify a macOS release candidate"
+  default_prompt: "Use $maistro-release to rehearse a release without publishing."

@@ -1,4 +1,4 @@
-# `maistro` Component Reference (v1.0.0)
+# `maistro` Component Reference
 
 ## Top-Level Spec Schema
 

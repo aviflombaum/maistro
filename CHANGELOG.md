@@ -4,6 +4,29 @@ All notable changes to **mAIstro** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.0] - Unreleased
+
+### Added
+
+- Track work started in chat with `maistro start`, inspect queued work with `maistro jobs` and claim a saved job with `maistro claim`. SQLite keeps dispatches across daemon restarts. [#3](https://github.com/aviflombaum/maistro/pull/3) [#5](https://github.com/aviflombaum/maistro/pull/5)
+- Preview setup with `--dry-run`, diagnose service ownership with `doctor --strict` and inspect logs with `maistro logs`. The Mac menu includes login and window controls. [#3](https://github.com/aviflombaum/maistro/pull/3)
+- Standalone Mac builds include the CLI, background service, skills and UI. Copy the app into a writable Applications folder, add `~/.local/bin` to PATH for direct installs and open the copied app. On first launch, approve the switch from an existing service. Packaged builds with Sparkle can check for updates and defer installation while jobs are pending. [#7](https://github.com/aviflombaum/maistro/pull/7)
+
+### Changed
+
+- Piped source installs now read setup choices in Bash. Choose Configure to get the exact command to finish setup in your terminal. Editing global agent instructions requires an affirmative answer. [#7](https://github.com/aviflombaum/maistro/pull/7)
+
+### Fixed
+
+- The detail pane follows the active inbox selection. [#6](https://github.com/aviflombaum/maistro/pull/6)
+- Dispatch waits for acknowledgement and protects existing terminal drafts during fallback. [#4](https://github.com/aviflombaum/maistro/pull/4)
+- Screen links created through the Unix socket use the configured HTTP port. Rebuilding a running source app relaunches it. [#7](https://github.com/aviflombaum/maistro/pull/7) [3898b3a](https://github.com/aviflombaum/maistro/commit/3898b3a)
+
+### Upgrading
+
+- Existing source installs can stay on the source path. Update the checkout before running `maistro upgrade`. For a packaged migration, finish pending work first. If the older daemon cannot report job counts, unload it after confirming it is idle. Keep the old checkout until you verify your inbox and CLI. [Recovery guide](https://github.com/aviflombaum/maistro/blob/main/docs/distribution.md#recovery)
+- cmux is still required for live agent discovery and dispatch. Check [Releases](https://github.com/aviflombaum/maistro/releases) for available signed downloads.
+
 ## [1.1.0] - 2026-12-16
 
 ### Added
