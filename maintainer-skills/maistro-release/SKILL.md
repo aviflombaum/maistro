@@ -1,6 +1,6 @@
 ---
 name: maistro-release
-description: Prepare, rehearse and verify a mAIstro macOS release, including versioning, release PRs, Tart, notarization, Sparkle and Homebrew. Use for release readiness or a requested rollout.
+description: Prepare, rehearse and verify a mAIstro macOS release, including versioning, release PRs, Tart, ad hoc DMGs, Sparkle and Homebrew. Use for release readiness or a requested rollout.
 ---
 
 # mAIstro release
@@ -19,6 +19,6 @@ Run in aviflombaum/maistro. Read docs/distribution.md and docs/homebrew.md befor
 
 ## Release only within approval
 
-Finalize the date through review. Verify a clean exact main checkout and `bun scripts/release.ts --tag vX.Y.Z`. Confirm the tag is unused, then create and push the approved annotated tag. Use the protected distribution workflow for that tag. Require an increasing CFBundleVersion and both signed, notarized and stapled images. Verify SHA256SUMS, both feed signatures, architecture URLs, CLI and daemon versions, service ownership and existing-user migration. Rehearse the exact signed bytes under Gatekeeper before publishing. Do not substitute PR rehearsal builds.
+Finalize the date through review. Verify a clean exact main checkout and `bun scripts/release.ts --tag vX.Y.Z`. Confirm the tag is unused, then create and push the approved annotated tag. The tag starts macOS distribution. Verify the exact tag SHA, both architecture tests and increasing CFBundleVersion. Use the ad hoc binaries from release-candidate. Run scripts/sign-release.sh with the release Mac’s Sparkle Keychain account as described in docs/distribution.md. Verify both update signatures, hashes, URLs, service ownership and VM recovery. Disclose the first-launch warning and test Gatekeeper with a browser download. Never substitute a rehearsal image or expose the private key to CI.
 
 Use release-notes.md from the candidate as GitHub release notes. Verify the approved public download hashes, Sparkle appcasts and previous-version upgrade, generated cask and tap install, README and public installer pin against the release. Distinguish a missing channel from a failed check. Stop on partial publication and follow docs/distribution.md recovery. Report exact versions, URLs and remaining gates in mAIstro.

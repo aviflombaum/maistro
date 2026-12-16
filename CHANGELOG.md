@@ -4,6 +4,14 @@ All notable changes to **mAIstro** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.1] - 2026-12-16
+
+### Direct Mac downloads
+
+- Choose the arm64 DMG for Apple silicon or x64 for Intel. Drag mAIstro to Applications, eject the disk image and open the copied app. The CLI and service are included. Put `~/.local/bin` first on PATH.
+- These builds are ad hoc signed without Apple notarization. If macOS blocks first launch, verify the download against SHA256SUMS and follow [Apple’s Open Anyway instructions](https://support.apple.com/en-us/102445) only if you trust the download.
+- Use **Check for Updates…** in the packaged app. Sparkle verifies update signatures independently. Existing source installations can continue using `maistro upgrade` after updating the checkout. Finish pending jobs before switching installations.
+
 ## [1.2.0] - 2026-12-16
 
 ### Added

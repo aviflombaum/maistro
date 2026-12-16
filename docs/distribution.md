@@ -13,15 +13,17 @@ curl -fsSL https://maistro.avi.nyc/install.sh | cmp dist/install.sh -
 
 ## Build and verify
 
-Use a clean checkout on each supported CPU. Run `bun install --frozen-lockfile`, `bun run build:ui`, `bun run build:app --standalone`, `bash scripts/dmg.sh` and `bash scripts/smoke-dmg.sh dist/*.dmg`. Local builds omit Sparkle unless the pinned framework and public key are supplied. Keep ad hoc images private. The CI-only installer rehearsal uses a disposable runner login and the real per-user LaunchAgent.
+Use a clean checkout on each supported CPU. Run `bun install --frozen-lockfile`, `bun run build:ui`, `bun run build:app --standalone`, `bash scripts/dmg.sh` and `bash scripts/smoke-dmg.sh dist/*.dmg`. Local builds omit Sparkle unless the pinned framework and public key are supplied. Only publish the CI images verified below. The CI-only installer rehearsal uses a disposable runner login and the real per-user LaunchAgent.
 
-## Prepare a signed candidate
+## Release an ad hoc Mac build
 
-1. Protect release tags and restrict the GitHub **macos-release** environment to trusted release tags and reviewers. Configure variables DEVELOPER_ID, TEAM_ID and SPARKLE_PUBLIC_KEY. Set secrets APPLE_ID, NOTARY_PASSWORD (app-specific), CERTIFICATE_BASE64 (Developer ID Application PKCS#12), CERTIFICATE_PASSWORD and SPARKLE_PRIVATE_KEY. Back up the Sparkle key independently and keep it stable.
-2. Bump package.json, merge through CI and tag that exact commit vX.Y.Z. Dispatch **macOS distribution** on that tag. Use a new, increasing workflow run number for each version. Confirm CFBundleVersion exceeds the last release and the two feeds refer to the expected architectures and version. The workflow returns a release-candidate artifact and never publishes.
-3. Verify SHA256SUMS. Download through a browser from a private staging location on clean logged-in Macs with Gatekeeper enabled. Test both architectures, macOS 13 and current supported systems. Verify first launch offline without developer tools, permission denial and retry, login restart, deep links, a fresh terminal and a real cmux claim. Run the [local cask rehearsal](homebrew.md). Keep a copy of the previous signed app and service registration.
-4. Test a prior signed build with a staging feed override, including skipped releases, invalid signatures, network loss and canceled installation. Confirm update deferral with queued, leased, poked and running jobs, then retry after drain. Check one service PID on HTTP and the private socket, persisted decisions, waiter recovery, user skills, custom port and CLI version. Test a failed switch and subsequent recovery. Do not ship untested CPUs or OS versions.
-5. With release approval, stage the exact DMGs, checksums, installer and both appcast files on a draft GitHub release. Verify asset names and hashes, then make it the latest stable release. Sparkle reads appcast-arm64.xml or appcast-x64.xml from the latest release. Promote the cask and website afterward. Never rebuild published assets.
+The app, CLI and daemon are ad hoc signed. There is no Apple Developer ID or notarization step. Make the first-launch warning visible alongside each download. Keep Gatekeeper enabled. Users can review [Apple’s instructions](https://support.apple.com/en-us/102445) if macOS blocks a trusted download.
+
+1. Keep the Sparkle signing key in the release Mac’s Keychain under account `dev.maistro.updates`. Back it up securely outside the repository. Never regenerate the key for an existing update channel. CI embeds only `macos/SparklePublicKey.txt`.
+2. Finalize the changelog through a PR. Check the clean merged revision with `bun scripts/release.ts --tag vX.Y.Z`. Push its annotated version tag. The **macOS distribution** workflow builds both architectures, verifies the ad hoc app signature, CPU, public key, feed URL and increasing workflow build number, exercises installation and assembles the DMGs, cask, installer, notes and hashes. It never publishes. A fresh workflow dispatch on the tag is available before publication.
+3. Verify the workflow SHA matches the tag. From that exact checkout, run `bash scripts/sparkle.sh` and download the artifact with `gh run download RUN_ID -n release-candidate -D dist/candidate` into an empty directory. Compare both build numbers against the previous release. Run `bash scripts/sign-release.sh dist/candidate` on the release Mac. It checks the hashes, signs each update archive through Sparkle, verifies each signature and URL, and refreshes SHA256SUMS. Do not edit a DMG after verification.
+4. Test the candidate in the disposable guest below. For migration, exercise login, source handoff, retained decisions, CLI paths and active-job deferral. Test an upgrade from the previous packaged version when available. Stage the candidate files on a draft GitHub release with release-notes.md as the body. Verify the draft files against SHA256SUMS before making it latest. Check both public feeds and download hashes afterward. Never replace a published asset.
+5. Rehearse the [Homebrew cask](homebrew.md) before promoting the tap. Roll out the website separately after staging. Check both first launch and updates on supported Macs.
 
 ## Recovery
 
@@ -38,11 +40,11 @@ tart clone maistro-clean maistro-candidate
 tart run maistro-candidate
 ```
 
-Test the package before installing any development tools. Check the version, CLI path, persistent inbox after restart and a real claim with cmux. Test a source install and migration in another clone. Never copy a real ledger, personal logins or signing keys to the guest. A local ad hoc build can test packaging. Only a browser download of the signed and notarized candidate tests the actual Gatekeeper experience.
+Test the package before installing any development tools. Check the version, CLI path, persistent inbox after restart and a real claim with cmux. Test a source install and migration in another clone. Never copy a real ledger, personal logins or signing keys to the guest. A local ad hoc build can test packaging. Check the actual browser download on a clean Mac to exercise Gatekeeper.
 
 ### Verify ledger recovery before release
 
-Run `bash scripts/test-durability.sh dist/mAIstro-1.2.0-arm64.dmg maistro-clean` with the candidate filename and a stopped, disposable-account template that supports automatic login, Remote Login and passwordless shutdown. Set `TART_USER` if the account differs from `admin`. Use a local SSH key or provide the test account password through `SSHPASS` with sshpass installed.
+Run `bash scripts/test-durability.sh dist/mAIstro-1.2.1-arm64.dmg maistro-clean` with the candidate filename and a stopped, disposable-account template that supports automatic login, Remote Login and passwordless shutdown. Set `TART_USER` if the account differs from `admin`. Use a local SSH key or provide the test account password through `SSHPASS` with sshpass installed.
 
 The script clones the template and installs the DMG inside that clone. It records acknowledged screen and job IDs on the host and abruptly stops only the clone, first after setup and again after 100 sequential writes. Each reboot must recover the screen, answer, decision index and queued dispatch with a clean integrity check. Hold the release on any missing acknowledgment. Review median and p95 request times for regressions. The printed evidence directory and stopped clone remain available for inspection. This exercises VM interruption, not physical drive power loss.
 
