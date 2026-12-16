@@ -199,6 +199,10 @@ Minimal local config lives at `~/.config/maistro/config.json` (created automatic
 
 ---
 
+## 🧭 Roadmap
+
+What is planned next and what is being considered for 2.0 is in [docs/roadmap.md](docs/roadmap.md), with the research behind it in [docs/research/v2-ideas](docs/research/v2-ideas/README.md).
+
 ## 🤝 Contributing & License
 
 `mAIstro` is an opinionated, local-first tool built for daily speed. Bugfixes, macOS/`WKWebView` polish, docs PRs, and community-maintained [terminal adapters](docs/terminal-adapters.md) are welcome directly — for larger features, please open an issue first (see [CONTRIBUTING.md](CONTRIBUTING.md)).

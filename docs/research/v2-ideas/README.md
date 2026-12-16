@@ -1,6 +1,6 @@
-# v2 ideas: research spike
+# v2 ideas: research
 
-Written 2026-12-16 against mAIstro 1.4.0. Research only; nothing here is implemented.
+Written 2026-12-16 against mAIstro 1.4.0. Research only; nothing here is implemented. What is planned and what is only considered is in the [roadmap](../../roadmap.md).
 
 Seven docs:
 
@@ -29,21 +29,9 @@ The line that should not be crossed is drawing a terminal inside the mAIstro win
 
 So the answer to "did I just build a new kind of emulator" is no, as long as background runs go through the harness (`claude --bg`, `codex exec`) and anything interactive opens in a real terminal.
 
-## Suggested order
+## Order
 
-0. **Event log.** A small `screen_events` table, before any insights UI. Every week without it is history that cannot be recovered.
-1. **Merge means done, and a live PR chip.** Small, and it fixes something wrong today: six linked PRs show as open in the ledger although all are merged.
-2. **Start a ticket in a terminal.** A "new agent" sheet: repo, harness, model, terminal. Each adapter gets a `launch()` method.
-3. **Start a ticket in the background.** Claude Code first (`claude --bg`, `claude agents`, `claude attach`), then Codex.
-4. **Start a ticket in the cloud, launch and track only.** `claude --cloud` and `codex exec --cloud` are the same sheet with one more "where" choice. The PR comes back through step 1.
-5. **PR events as inbox items.** Failing checks and review comments arrive in the inbox, with a button that sends them to the agent.
-6. **Merge button.** For the user only, in the app, with a confirmation. No merge command for agents in the CLI.
-7. **Real search and reopen.** FTS5 over the whole ticket, then Open, Focus or Resume from a result. On-device embeddings after that.
-8. **Week in review.** A Monday screen from plain SQL first. Model-written suggestions go out as a ticket to the user's own agent once about four weeks of events exist.
-
-Later, and only if the need is real: a mAIstro daemon on a VM for cloud runs that can ask questions while the laptop sleeps, and declared dev servers per workspace.
-
-Not recommended: an embedded terminal, a hosted relay service, guessing dev servers from open ports, a vector extension that needs a custom SQLite build, and scores or streaks in insights.
+The build order, the ambitions for 2.0 and v3, and what was decided against are in the [roadmap](../../roadmap.md).
 
 ## Things to check before building
 

@@ -6,7 +6,7 @@ Tags: **[local]** verified on this Mac or in the code, **[src]** from a cited so
 ## Short answer
 
 - Today nothing closes the loop. A linked PR is a link with a status the agent typed (`open` by default). The daemon never asks GitHub about it and nothing moves a screen when a PR merges [local].
-- The ledger proves the gap: all 6 PRs stored as `open` are in fact `MERGED` on GitHub (#10, #12, #16 in maistro, #3 in maistro-site, #1 in homebrew-tap, #269 in enrollment-desk) [local].
+- The ledger proves the gap: all 6 PRs stored as `open` are in fact `MERGED` on GitHub (across four repositories) [local].
 - Smallest fix: a daemon timer that runs `gh` for every linked PR that is still `open`/`draft`, writes the real state back, and moves the screen to **Done** once every PR on it is merged. One file of logic plus tests. Size: small [inf].
 - `gh` 2.107 on this Mac already has a preview `gh event listen` command that pushes PR merge, review, check and conflict events with no webhook server, and the account is enabled for it (one live subscription exists) [local]. That makes "instant" possible later without a tunnel, with polling as the fallback.
 - After that, in order: live PR chip (state, CI, review), inbox items for failing CI and new review comments with an "Ask the agent to fix" button, preview links from GitHub deployments, a guarded Merge button for the user only, then dev-server status.
@@ -15,9 +15,9 @@ Tags: **[local]** verified on this Mac or in the code, **[src]** from a cited so
 ## Earlier research found
 
 - `git log --all -- docs` in the maistro repo: only distribution, Homebrew and terminal docs. No PR-loop doc [local].
-- `/Users/avi/Development/code/Ai/avi-ai` (`docs/`, `plans/`) and `/Users/avi/Development/code/AI/plans`: nothing on PRs or closing the loop [local].
+- The maintainer's other local folders of plans and docs: nothing on PRs or closing the loop. [local]
 - `maistro search` for "close the loop", "merged PR", "pull request", "dev server": no hits [local].
-- Closest thing: `/Users/avi/Development/code/AI/maistro-archive.bak/docs/review-handoff-and-next-action-gap.md` (2026-12-15). It asks for a structured review handoff: PR URL and state, preview URL (Vercel, Cloudflare or local), verify steps, a "Next for Avi" callout, Open PR / Open Preview / Mark Done buttons. It does not cover merge detection, CI or comments. Its PR fields were partly built since (`--pr`, PR chips); preview and next-action were not [local]. The same folder has `related-screens-and-linked-issues-note.md` (screen links, not PRs).
+- Closest thing: an archived local note, `review-handoff-and-next-action-gap.md` (2026-12-15). It asks for a structured review handoff: PR URL and state, preview URL (Vercel, Cloudflare or local), verify steps, a "Next for Avi" callout, Open PR / Open Preview / Mark Done buttons. It does not cover merge detection, CI or comments. Its PR fields were partly built since (`--pr`, PR chips); preview and next-action were not [local]. The same folder has `related-screens-and-linked-issues-note.md` (screen links, not PRs).
 
 ## What exists today
 

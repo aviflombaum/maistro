@@ -47,7 +47,7 @@ Where another language would be the right call, later and narrowly:
 
 The 90 MB download is the one cost worth watching. If it ever matters, look at what is bundled before looking at languages.
 
-## Can other people use this right now? Does anything need Avi's GitHub credentials?
+## Can other people use this right now? Does anything need the maintainer's GitHub credentials?
 
 **No credentials of yours are involved anywhere, and nothing secret is in the repository.**
 
@@ -58,7 +58,7 @@ The 90 MB download is the one cost worth watching. If it ever matters, look at w
 | GitHub use in shipped code | None. The daemon, CLI, UI, app and installer never call `gh` or the GitHub API and read no GitHub token. [local] |
 | Update signing | Only the public Sparkle key is in the repo. The private key is in your Keychain and was never sent to CI. [local] |
 | Downloads | The DMG, checksums and update feed download with no login. [local] |
-| Personal details in the repo | Your home folder path appears in two test fixtures (`tests/ghostty.test.ts`, `tests/rex.test.ts`). Harmless, but worth replacing with a neutral path. The user's display name comes from their own config, defaulting to "You". [local] |
+| Personal details in the repo | A home folder path appeared in two test fixtures. Replaced with a neutral path on 2026-12-16. The user's display name comes from their own config, defaulting to "You". [local] |
 
 **Does it install for someone who is not you?** Three install paths, tested on machines with no GitHub login:
 

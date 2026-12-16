@@ -9,7 +9,7 @@ Labels: **[local]** = verified in this repo or on this Mac. **[source]** = from 
 - **Starting** a cloud run from mAIstro is easy. Claude Code and Codex both have a one-line CLI for it now (`claude --cloud "<prompt>"`, `codex exec --cloud --env <id>`) [local: both flags are in `--help` on this Mac, Claude Code 2.1.350, codex-cli 0.178.0]. Tracking the result as a PR also fits, because mAIstro already stores PR links on screens (`maistro pr add`) [local: skill/SKILL.md].
 - **The hard part is the return path.** Mid-run questions and reviews from a remote agent need to reach a daemon that only listens on 127.0.0.1 and rejects any other Host header [local: src/daemon.ts:1239-1246, bind at :3446]. Answers then have to reach an agent that may be in a sandbox with an allowlisted network, while the laptop is asleep.
 - Rough size: launch and track is **small** (days). A real two-way inbox for remote agents is **medium to large** (a few weeks). It needs either a small hosted relay or a remote mAIstro daemon that the laptop syncs with.
-- **No prior research in the repo.** I found nothing about cloud, remote agents, tunnels or relays in git history (`git log --grep`), README.md, docs/ or skill/ [local]. The only "remote" hits are Tart VM release testing over SSH (docs/distribution.md:47). `docs/spikes/` did not exist before this file.
+- **No prior research in the repo.** I found nothing about cloud, remote agents, tunnels or relays in git history (`git log --grep`), README.md, docs/ or skill/ [local]. The only "remote" hits are Tart VM release testing over SSH (docs/distribution.md:47).
 
 ## How mAIstro works today (what any option must preserve)
 

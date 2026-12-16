@@ -29,19 +29,19 @@ Tags: **[local]** was read on this Mac today. **[src]** links the page it came f
 - **Provider adapters, like terminal adapters.** One interface: create, start, stop, destroy, and give me an SSH target. The first adapter is "existing SSH host", which creates nothing. Later adapters shell out to the user's own `aws`, `gcloud` or `doctl` login, the way mAIstro already shells out to terminal CLIs. mAIstro never holds a cloud key. [inference]
 - **Project setup.** Each workspace declares how to prepare a machine: a setup script, or a devcontainer. This is the same declaration the PR doc wants for dev servers, so it should be one config block. [inference]
 
-### What CloudAgents already proves
+### Patterns from a hosted dev-box service
 
-The Founders School project at `FounderSchool/CloudAgents` (Coder Cloud) is a hosted version of the same idea, on Cloudflare Containers, for an organisation. It is a separate project and none of it should be copied into mAIstro, but several of its patterns transfer. [local: its README and docs]
+The maintainer has built a hosted version of this idea elsewhere: cloud dev boxes for an organisation, which local agents connect to. It is a separate, private project and none of its code belongs in mAIstro, but several patterns transfer. [local]
 
-| Pattern in Coder Cloud | Use in mAIstro v3 |
+| Pattern | Use in mAIstro v3 |
 | --- | --- |
-| A single-use, 10-minute exchange code that is swapped for a 24-hour token stored in a `0600` file, never in chat or agent config | Pairing a remote runner with the local daemon |
+| A single-use, short-lived pairing code that is swapped for a token stored in a `0600` file, never in chat or agent config | Pairing a remote runner with the local daemon |
 | Lifecycle tools: list repos and branches, start, status, exec, stop | The provider adapter interface |
 | A stdio-to-HTTPS MCP bridge so harnesses need no secret in their config | An alternative way for remote agents to reach the runner |
-| A capacity cap (two boxes) and stopping idle boxes | Cost control when the bill is the user's |
+| A capacity cap and stopping idle boxes | Cost control when the bill is the user's |
 | A GitHub App for sign-in, with access rechecked on every call | See GitHub sign-in below |
 
-The difference that matters: Coder Cloud is a service that Founders School operates. mAIstro v3 would operate nothing. The user's laptop is the control plane and the user's cloud account is the compute.
+The difference that matters: that project is a service someone operates. mAIstro v3 would operate nothing. The user's laptop is the control plane and the user's cloud account is the compute.
 
 ### Costs and risks
 
@@ -90,9 +90,9 @@ You have not rebuilt it. Loopyard answers "where do my Claude agents run and how
 
 - **Loopyard as a place to run.** A Loopyard adapter beside Ghostty, Rex and cmux: mAIstro lists Loopyard's agents as live agents and dispatches approved work to them. Loopyard then supplies what v3 needs most, runners on other machines and a phone client, without mAIstro building either. Whether Loopyard has an API or CLI another tool can call is not verified. [inference]
 - **mAIstro as Loopyard's ledger.** An agent that Loopyard runs can already use the `maistro` CLI if it is on the same machine as the daemon, with no integration work. [inference]
-- **Licence.** AGPL code cannot be copied into MIT-licensed mAIstro. Integrate over a protocol or a CLI, and talk to Brad before depending on anything internal. [memory]
+- **Licence.** AGPL code cannot be copied into MIT-licensed mAIstro. Integrate over a protocol or a CLI, and talk to Loopyard's author before depending on anything internal. [memory]
 
-The useful conversation with Brad is about the seam: does Loopyard want to own decisions and history, or would it rather hand those to something like mAIstro and stay the runner.
+The useful conversation with Loopyard's author is about the seam: does Loopyard want to own decisions and history, or would it rather hand those to something like mAIstro and stay the runner.
 
 ## GitHub sign-in
 
@@ -109,7 +109,7 @@ So the v2 PR loop can start on `gh` alone. The packaged app and v3 are what make
 
 ### Which kind
 
-- **A GitHub App, not a classic OAuth app.** A GitHub App is installed on chosen repositories with fine-grained permissions (pull requests, checks, contents), and its user tokens expire and refresh. A classic OAuth app asks for the broad `repo` scope. [memory; Coder Cloud uses a GitHub App with expiring user tokens, local]
+- **A GitHub App, not a classic OAuth app.** A GitHub App is installed on chosen repositories with fine-grained permissions (pull requests, checks, contents), and its user tokens expire and refresh. A classic OAuth app asks for the broad `repo` scope. [memory; the hosted project above uses a GitHub App with expiring user tokens, local]
 - **The device flow for sign-in.** The app shows a code, the user approves it at github.com, and the app polls for the token. It needs no client secret in the app and no callback server, which suits a local Mac app. [memory: GitHub's "device flow" for apps]
 - **Store the token in the macOS Keychain.** Never in the SQLite ledger and never in a file an agent can read. Agents should not be able to act on GitHub through mAIstro's token; that keeps the "no merge command for agents" rule enforceable. [inference]
 - **For remote machines,** mint a repository-scoped token per run and let it expire, instead of sending the user's token. [inference]
