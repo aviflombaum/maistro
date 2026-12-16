@@ -40,7 +40,7 @@ describe("Ghostty & unified terminal provider", () => {
       tabSelected: true,
       terminalId: "term-uuid-1",
       terminalName: "agx",
-      cwd: "/Users/avi/Development/code/Ai/maistro-flow",
+      cwd: "/Users/dev/Development/code/Ai/maistro-flow",
       pid: 1234,
       tty: "ttys003",
     };
@@ -49,7 +49,7 @@ describe("Ghostty & unified terminal provider", () => {
     expect(
       deriveGhosttyWorkspaceName({
         ...base,
-        cwd: "/Users/avi/Development/code/Ai/maistro-flow/.worktrees/ghostty-support",
+        cwd: "/Users/dev/Development/code/Ai/maistro-flow/.worktrees/ghostty-support",
       }),
     ).toBe("maistro-flow/ghostty-support");
 
