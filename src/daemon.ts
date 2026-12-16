@@ -62,6 +62,42 @@ function getCmuxBin(): string | null {
   return resolveBin("cmux", ["/Applications/cmux.app/Contents/Resources/bin/cmux"]);
 }
 
+// Only idle Claude Code sessions wake up from `cmux agent message` hook delivery.
+// Idle Codex, Antigravity, and other TUI agents require `cmux paste --submit`.
+function supportsCmuxHookWake(harness?: string | null): boolean {
+  return (harness || "").trim().toLowerCase() === "claude";
+}
+
+function dispatchToCmux(
+  cmuxBin: string,
+  opts: {
+    harness?: string | null;
+    target: string;
+    workspaceId?: string;
+    surfaceId?: string;
+    prompt: string;
+  },
+): ReturnType<typeof Bun.spawnSync> {
+  const cmuxEnv = { ...process.env, CMUX_QUIET: "1" };
+  if (supportsCmuxHookWake(opts.harness)) {
+    return Bun.spawnSync(
+      [cmuxBin, "agent", "message", opts.target, "--from", "maistro", "--", opts.prompt],
+      { timeout: 5000, stdout: "pipe", stderr: "pipe", env: cmuxEnv },
+    );
+  }
+  const pasteArgs = [cmuxBin, "paste"];
+  if (opts.workspaceId) pasteArgs.push("--workspace", opts.workspaceId);
+  if (opts.surfaceId) pasteArgs.push("--surface", opts.surfaceId);
+  pasteArgs.push("--submit", "-");
+  return Bun.spawnSync(pasteArgs, {
+    timeout: 5000,
+    stdin: new TextEncoder().encode(opts.prompt),
+    stdout: "pipe",
+    stderr: "pipe",
+    env: cmuxEnv,
+  });
+}
+
 async function runStandaloneQuestion(
   screen: ScreenRecord,
   itemId: string,
@@ -1957,30 +1993,14 @@ try {
             );
             const qPrompt = qLines.join("\n");
 
-            const cmuxEnv = { ...process.env, CMUX_QUIET: "1" };
             const cmuxTarget = liveMatch.surfaceId || cmuxSurfaceId || liveMatch.workspaceId;
-            const harness = author.toLowerCase();
-            const supportsCmuxHookWake = harness === "claude" || harness === "codex";
-
-            let res: ReturnType<typeof Bun.spawnSync>;
-            if (supportsCmuxHookWake) {
-              res = Bun.spawnSync(
-                [cmuxBin, "agent", "message", cmuxTarget, "--from", "maistro", "--", qPrompt],
-                { timeout: 5000, stdout: "pipe", stderr: "pipe", env: cmuxEnv },
-              );
-            } else {
-              const pasteArgs = [cmuxBin, "paste"];
-              if (liveMatch.workspaceId) pasteArgs.push("--workspace", liveMatch.workspaceId);
-              if (liveMatch.surfaceId) pasteArgs.push("--surface", liveMatch.surfaceId);
-              pasteArgs.push("--submit", "-");
-              res = Bun.spawnSync(pasteArgs, {
-                timeout: 5000,
-                stdin: new TextEncoder().encode(qPrompt),
-                stdout: "pipe",
-                stderr: "pipe",
-                env: cmuxEnv,
-              });
-            }
+            const res = dispatchToCmux(cmuxBin, {
+              harness: author,
+              target: cmuxTarget,
+              workspaceId: liveMatch.workspaceId,
+              surfaceId: liveMatch.surfaceId,
+              prompt: qPrompt,
+            });
 
             if (res.exitCode === 0) {
               store.upsertThreadReply(screenId, itemId, replyId, "", true, author);
@@ -2304,8 +2324,7 @@ try {
         const cmuxSurfaceId = screen.provenance?.cmuxSurfaceId?.trim();
         const cmuxWorkspaceId = screen.provenance?.cmuxWorkspaceId?.trim();
         const cmuxTarget = cmuxSurfaceId || cmuxWorkspaceId;
-        const harness = (screen.provenance?.harness || "").toLowerCase();
-        const supportsCmuxHookWake = harness === "claude" || harness === "codex";
+        const harness = screen.provenance?.harness || "";
 
         if (screen.mode === "ask" && screen.status === "pending") {
           store.answerScreen(screenId, response);
@@ -2321,28 +2340,13 @@ try {
 
         const cmuxBin = getCmuxBin();
         if (body.dispatchCmux !== false && cmuxTarget && cmuxBin) {
-          const cmuxEnv = { ...process.env, CMUX_QUIET: "1" };
-          let res: ReturnType<typeof Bun.spawnSync>;
-
-          if (supportsCmuxHookWake) {
-            res = Bun.spawnSync(
-              [cmuxBin, "agent", "message", cmuxTarget, "--from", "maistro", "--", prompt],
-              { timeout: 5000, stdout: "pipe", stderr: "pipe", env: cmuxEnv },
-            );
-          } else {
-            // Antigravity and other TUI agents: deliver via cmux paste --submit directly into the surface
-            const pasteArgs = [cmuxBin, "paste"];
-            if (cmuxWorkspaceId) pasteArgs.push("--workspace", cmuxWorkspaceId);
-            if (cmuxSurfaceId) pasteArgs.push("--surface", cmuxSurfaceId);
-            pasteArgs.push("--submit", "-");
-            res = Bun.spawnSync(pasteArgs, {
-              timeout: 5000,
-              stdin: new TextEncoder().encode(prompt),
-              stdout: "pipe",
-              stderr: "pipe",
-              env: cmuxEnv,
-            });
-          }
+          const res = dispatchToCmux(cmuxBin, {
+            harness,
+            target: cmuxTarget,
+            workspaceId: cmuxWorkspaceId,
+            surfaceId: cmuxSurfaceId,
+            prompt,
+          });
 
           if (res.exitCode === 0) {
             markItemsState("running", "cmux");
@@ -2539,32 +2543,14 @@ try {
               (!cmuxSurfaceId && cmuxWorkspaceId && a.workspaceId === cmuxWorkspaceId),
           );
           if (liveMatch) {
-            const cmuxEnv = { ...process.env, CMUX_QUIET: "1" };
             const cmuxTarget = liveMatch.surfaceId || cmuxSurfaceId || liveMatch.workspaceId;
-            const harness = (liveMatch.agent || screen.provenance?.harness || "").toLowerCase();
-            const supportsCmuxHookWake = harness === "claude" || harness === "codex";
-            const res = supportsCmuxHookWake
-              ? Bun.spawnSync(
-                  [cmuxBin, "agent", "message", cmuxTarget, "--from", "maistro", "--", prompt],
-                  { timeout: 5000, stdout: "pipe", stderr: "pipe", env: cmuxEnv },
-                )
-              : Bun.spawnSync(
-                  [
-                    cmuxBin,
-                    "paste",
-                    ...(liveMatch.workspaceId ? ["--workspace", liveMatch.workspaceId] : []),
-                    ...(liveMatch.surfaceId ? ["--surface", liveMatch.surfaceId] : []),
-                    "--submit",
-                    "-",
-                  ],
-                  {
-                    timeout: 5000,
-                    stdin: new TextEncoder().encode(prompt),
-                    stdout: "pipe",
-                    stderr: "pipe",
-                    env: cmuxEnv,
-                  },
-                );
+            const res = dispatchToCmux(cmuxBin, {
+              harness: liveMatch.agent || screen.provenance?.harness || "",
+              target: cmuxTarget,
+              workspaceId: liveMatch.workspaceId,
+              surfaceId: liveMatch.surfaceId,
+              prompt,
+            });
             if (res.exitCode === 0) {
               return Response.json({
                 ok: true,
