@@ -370,6 +370,42 @@ export interface LiveAgentSession {
 
 export type NotificationKind = "created" | "review" | "done" | "failed" | "reply" | "updated";
 
+export type DispatchJobKind = "execute" | "question" | "artifact";
+
+export type DispatchJobStatus =
+  | "queued"
+  | "leased"
+  | "poked"
+  | "running"
+  | "completed"
+  | "failed"
+  | "cancelled";
+
+export interface DispatchJobRecord {
+  id: string;
+  screenId: string;
+  workspace: string;
+  kind: DispatchJobKind;
+  status: DispatchJobStatus;
+  itemIds: string[];
+  prompt: string;
+  response?: ScreenResponse;
+  targetHarness?: string;
+  targetSessionId?: string;
+  targetWorkspaceId?: string;
+  targetSurfaceId?: string;
+  dispatchedVia?: "waiter" | "cmux" | "queued";
+  leaseExpiresAt?: number;
+  claimedByPid?: number;
+  claimedBySession?: string;
+  attempts: number;
+  lastError?: string;
+  createdAt: number;
+  updatedAt: number;
+  claimedAt?: number;
+  completedAt?: number;
+}
+
 export interface NotificationEvent {
   id: string;
   kind: NotificationKind;

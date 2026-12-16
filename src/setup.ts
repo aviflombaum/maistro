@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline/promises";
 import pkg from "../package.json";
-import { CONFIG_PATH, getStateDir, inspectConfigFile, loadConfig, saveConfig } from "./config.ts";
+import { CONFIG_PATH, getSocketPath, getStateDir, inspectConfigFile, loadConfig, saveConfig } from "./config.ts";
 import { buildOpenUiArgs, findNativeAppPath } from "./open-ui.ts";
 
 interface DoctorCheck {
@@ -210,6 +210,15 @@ export async function runDoctor(opts: { port: number; launchdPlist: string; stri
     status: existsSync(dbPath) ? "ok" : "warn",
     detail: existsSync(dbPath) ? dbPath : `${dbPath} (will be created on first daemon start)`,
   });
+
+  const sockPath = getSocketPath();
+  if (sockPath) {
+    checks.push({
+      name: "Unix Socket",
+      status: existsSync(sockPath) ? "ok" : daemonPid ? "warn" : "warn",
+      detail: existsSync(sockPath) ? sockPath : `${sockPath} (bound on daemon start)`,
+    });
+  }
 
   const cfgStatus = inspectConfigFile();
   const cfg = loadConfig();

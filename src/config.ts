@@ -123,3 +123,18 @@ export function getStateDir(): string {
   if (override) return override;
   return join(homedir(), ".local", "state", "maistro");
 }
+
+export function getSocketPath(): string | null {
+  const override = process.env.MAISTRO_SOCKET?.trim();
+  if (override === "none" || process.platform === "win32") return null;
+  if (override) return override;
+  if (process.env.MAISTRO_DB_FILE?.trim() === "none" && !process.env.MAISTRO_STATE_DIR?.trim()) {
+    return null;
+  }
+  const port = getDefaultPort();
+  const fileName = port === 4747 ? "maistro.sock" : `maistro-${port}.sock`;
+  const candidate = join(getStateDir(), fileName);
+  // POSIX sockaddr_un sun_path is capped at 104 bytes on macOS / 108 on Linux
+  if (Buffer.byteLength(candidate, "utf8") >= 100) return null;
+  return candidate;
+}

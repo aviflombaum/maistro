@@ -11,6 +11,9 @@ import {
   type ArtifactRef,
   type AttachmentRef,
   type DecisionEntry,
+  type DispatchJobKind,
+  type DispatchJobRecord,
+  type DispatchJobStatus,
   type ItemExecution,
   type ItemPriority,
   type NotificationEvent,
@@ -72,6 +75,33 @@ export interface StoreCounts {
   pendingCount: number;
   undeliveredCount: number;
   workspaceCount: number;
+  queuedJobCount?: number;
+  activeJobCount?: number;
+}
+
+interface DispatchJobRow {
+  id: string;
+  screen_id: string;
+  workspace: string;
+  kind: string;
+  status: string;
+  item_ids_json: string;
+  prompt: string;
+  response_json: string | null;
+  target_harness: string | null;
+  target_session_id: string | null;
+  target_workspace_id: string | null;
+  target_surface_id: string | null;
+  dispatched_via: string | null;
+  lease_expires_at: number | null;
+  claimed_by_pid: number | null;
+  claimed_by_session: string | null;
+  attempts: number;
+  last_error: string | null;
+  created_at: number;
+  updated_at: number;
+  claimed_at: number | null;
+  completed_at: number | null;
 }
 
 interface ScreenRow {
@@ -520,6 +550,55 @@ function mapScreenRow(row: ScreenRow): ScreenRecord {
   return record;
 }
 
+function mapDispatchJobRow(row: DispatchJobRow): DispatchJobRecord {
+  const kind: DispatchJobKind =
+    row.kind === "question" || row.kind === "artifact" ? row.kind : "execute";
+  const status: DispatchJobStatus =
+    row.status === "leased" ||
+    row.status === "poked" ||
+    row.status === "running" ||
+    row.status === "completed" ||
+    row.status === "failed" ||
+    row.status === "cancelled"
+      ? row.status
+      : "queued";
+  const itemIds = parseJsonSafe<string[]>(row.item_ids_json, []).filter(
+    (x): x is string => typeof x === "string" && x.length > 0,
+  );
+  const response = row.response_json
+    ? parseJsonSafe<ScreenResponse | undefined>(row.response_json, undefined)
+    : undefined;
+  const dispatchedVia =
+    row.dispatched_via === "waiter" || row.dispatched_via === "cmux" || row.dispatched_via === "queued"
+      ? row.dispatched_via
+      : undefined;
+
+  return {
+    id: row.id,
+    screenId: row.screen_id,
+    workspace: row.workspace,
+    kind,
+    status,
+    itemIds,
+    prompt: row.prompt,
+    ...(response ? { response } : {}),
+    ...(row.target_harness ? { targetHarness: row.target_harness } : {}),
+    ...(row.target_session_id ? { targetSessionId: row.target_session_id } : {}),
+    ...(row.target_workspace_id ? { targetWorkspaceId: row.target_workspace_id } : {}),
+    ...(row.target_surface_id ? { targetSurfaceId: row.target_surface_id } : {}),
+    ...(dispatchedVia ? { dispatchedVia } : {}),
+    ...(row.lease_expires_at !== null ? { leaseExpiresAt: row.lease_expires_at } : {}),
+    ...(row.claimed_by_pid !== null ? { claimedByPid: row.claimed_by_pid } : {}),
+    ...(row.claimed_by_session ? { claimedBySession: row.claimed_by_session } : {}),
+    attempts: row.attempts,
+    ...(row.last_error ? { lastError: row.last_error } : {}),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    ...(row.claimed_at !== null ? { claimedAt: row.claimed_at } : {}),
+    ...(row.completed_at !== null ? { completedAt: row.completed_at } : {}),
+  };
+}
+
 function mapDecisionRow(row: DecisionRow): DecisionEntry {
   const kind =
     row.kind === "choice" ||
@@ -662,6 +741,34 @@ export class PaletteStore {
         created_at INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS idx_notifications_created ON notifications(created_at DESC);
+
+      CREATE TABLE IF NOT EXISTS dispatch_jobs (
+        id TEXT PRIMARY KEY,
+        screen_id TEXT NOT NULL,
+        workspace TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        status TEXT NOT NULL,
+        item_ids_json TEXT NOT NULL DEFAULT '[]',
+        prompt TEXT NOT NULL,
+        response_json TEXT,
+        target_harness TEXT,
+        target_session_id TEXT,
+        target_workspace_id TEXT,
+        target_surface_id TEXT,
+        dispatched_via TEXT,
+        lease_expires_at INTEGER,
+        claimed_by_pid INTEGER,
+        claimed_by_session TEXT,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        last_error TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        claimed_at INTEGER,
+        completed_at INTEGER
+      );
+      CREATE INDEX IF NOT EXISTS idx_dispatch_jobs_status_lease ON dispatch_jobs(status, lease_expires_at, created_at ASC);
+      CREATE INDEX IF NOT EXISTS idx_dispatch_jobs_screen ON dispatch_jobs(screen_id, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_dispatch_jobs_target ON dispatch_jobs(target_surface_id, target_session_id, status);
     `);
 
     const cols = new Set(
@@ -1812,11 +1919,315 @@ export class PaletteStore {
       )
       .get();
 
+    const jobCounts = this.db
+      .query<{ queued_count: number; active_count: number }, []>(
+        `SELECT
+           COUNT(CASE WHEN status IN ('queued', 'leased', 'poked') THEN 1 END) AS queued_count,
+           COUNT(CASE WHEN status IN ('leased', 'poked', 'running') THEN 1 END) AS active_count
+         FROM dispatch_jobs`,
+      )
+      .get();
+
     return {
       screenCount: screenCounts?.screen_count ?? 0,
       pendingCount: screenCounts?.pending_count ?? 0,
       undeliveredCount: screenCounts?.undelivered_count ?? 0,
       workspaceCount: wsCount?.workspace_count ?? 0,
+      queuedJobCount: jobCounts?.queued_count ?? 0,
+      activeJobCount: jobCounts?.active_count ?? 0,
     };
+  }
+
+  enqueueDispatchJob(input: {
+    id?: string;
+    screenId: string;
+    workspace: string;
+    kind: DispatchJobKind;
+    status?: DispatchJobStatus;
+    itemIds?: string[];
+    prompt: string;
+    response?: ScreenResponse;
+    targetHarness?: string;
+    targetSessionId?: string;
+    targetWorkspaceId?: string;
+    targetSurfaceId?: string;
+    dispatchedVia?: "waiter" | "cmux" | "queued";
+    leaseExpiresAt?: number;
+    lastError?: string;
+  }): DispatchJobRecord {
+    const now = Date.now();
+    const id =
+      input.id?.trim() ||
+      `job_${now.toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+    const status: DispatchJobStatus = input.status ?? "queued";
+    const itemIdsJson = JSON.stringify(input.itemIds ?? []);
+    const responseJson = input.response ? JSON.stringify(input.response) : null;
+
+    this.db
+      .query(
+        `INSERT INTO dispatch_jobs (
+           id, screen_id, workspace, kind, status, item_ids_json, prompt, response_json,
+           target_harness, target_session_id, target_workspace_id, target_surface_id,
+           dispatched_via, lease_expires_at, attempts, last_error, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        id,
+        input.screenId,
+        slugifyWorkspace(input.workspace),
+        input.kind,
+        status,
+        itemIdsJson,
+        input.prompt,
+        responseJson,
+        input.targetHarness?.trim() || null,
+        input.targetSessionId?.trim() || null,
+        input.targetWorkspaceId?.trim() || null,
+        input.targetSurfaceId?.trim() || null,
+        input.dispatchedVia ?? null,
+        input.leaseExpiresAt ?? null,
+        status === "queued" ? 0 : 1,
+        input.lastError ?? null,
+        now,
+        now,
+      );
+
+    return this.getDispatchJob(id)!;
+  }
+
+  getDispatchJob(id: string): DispatchJobRecord | null {
+    const row = this.db
+      .query<DispatchJobRow, [string]>("SELECT * FROM dispatch_jobs WHERE id = ?")
+      .get(id);
+    return row ? mapDispatchJobRow(row) : null;
+  }
+
+  listDispatchJobs(opts: {
+    screenId?: string;
+    workspace?: string;
+    statuses?: DispatchJobStatus[];
+    surfaceId?: string;
+    sessionId?: string;
+    limit?: number;
+  } = {}): DispatchJobRecord[] {
+    const clauses: string[] = [];
+    const params: Array<string | number> = [];
+
+    if (opts.screenId) {
+      clauses.push("screen_id = ?");
+      params.push(opts.screenId);
+    }
+    if (opts.workspace) {
+      clauses.push("workspace = ?");
+      params.push(slugifyWorkspace(opts.workspace));
+    }
+    if (opts.statuses && opts.statuses.length > 0) {
+      clauses.push(`status IN (${opts.statuses.map(() => "?").join(", ")})`);
+      params.push(...opts.statuses);
+    }
+    if (opts.surfaceId && opts.sessionId) {
+      clauses.push("(target_surface_id = ? OR target_session_id = ?)");
+      params.push(opts.surfaceId, opts.sessionId);
+    } else if (opts.surfaceId) {
+      clauses.push("target_surface_id = ?");
+      params.push(opts.surfaceId);
+    } else if (opts.sessionId) {
+      clauses.push("target_session_id = ?");
+      params.push(opts.sessionId);
+    }
+
+    const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+    const limit = Math.max(1, Math.min(opts.limit ?? 100, 500));
+    const rows = this.db
+      .query<DispatchJobRow, Array<string | number>>(
+        `SELECT * FROM dispatch_jobs ${where} ORDER BY created_at ASC LIMIT ?`,
+      )
+      .all(...params, limit);
+    return rows.map(mapDispatchJobRow);
+  }
+
+  updateDispatchJob(
+    id: string,
+    patch: {
+      status?: DispatchJobStatus;
+      dispatchedVia?: "waiter" | "cmux" | "queued" | null;
+      leaseExpiresAt?: number | null;
+      incrementAttempts?: boolean;
+      lastError?: string | null;
+      claimedByPid?: number | null;
+      claimedBySession?: string | null;
+      completed?: boolean;
+    },
+  ): DispatchJobRecord | null {
+    const existing = this.getDispatchJob(id);
+    if (!existing) return null;
+    const now = Date.now();
+    const nextStatus = patch.status ?? existing.status;
+    const nextVia =
+      patch.dispatchedVia === undefined ? existing.dispatchedVia ?? null : patch.dispatchedVia;
+    const nextLease =
+      patch.leaseExpiresAt === undefined ? existing.leaseExpiresAt ?? null : patch.leaseExpiresAt;
+    const nextAttempts = existing.attempts + (patch.incrementAttempts ? 1 : 0);
+    const nextErr = patch.lastError === undefined ? existing.lastError ?? null : patch.lastError;
+    const nextPid =
+      patch.claimedByPid === undefined ? existing.claimedByPid ?? null : patch.claimedByPid;
+    const nextSess =
+      patch.claimedBySession === undefined
+        ? existing.claimedBySession ?? null
+        : patch.claimedBySession;
+    const nextClaimedAt =
+      nextStatus === "running" && !existing.claimedAt ? now : existing.claimedAt ?? null;
+    const nextCompletedAt =
+      patch.completed ||
+      nextStatus === "completed" ||
+      nextStatus === "cancelled" ||
+      nextStatus === "failed"
+        ? existing.completedAt ?? now
+        : existing.completedAt ?? null;
+
+    this.db
+      .query(
+        `UPDATE dispatch_jobs
+            SET status = ?,
+                dispatched_via = ?,
+                lease_expires_at = ?,
+                attempts = ?,
+                last_error = ?,
+                claimed_by_pid = ?,
+                claimed_by_session = ?,
+                updated_at = ?,
+                claimed_at = ?,
+                completed_at = ?
+          WHERE id = ?`,
+      )
+      .run(
+        nextStatus,
+        nextVia,
+        nextLease,
+        nextAttempts,
+        nextErr,
+        nextPid,
+        nextSess,
+        now,
+        nextClaimedAt,
+        nextCompletedAt,
+        id,
+      );
+
+    return this.getDispatchJob(id);
+  }
+
+  claimDispatchJob(
+    id: string,
+    claimant: { pid?: number; sessionId?: string } = {},
+  ): DispatchJobRecord | null {
+    const tx = this.db.transaction(() => {
+      const existing = this.getDispatchJob(id);
+      if (!existing) return null;
+      if (existing.status === "cancelled" || existing.status === "completed") {
+        return existing;
+      }
+      const updated = this.updateDispatchJob(id, {
+        status: "running",
+        leaseExpiresAt: null,
+        lastError: null,
+        ...(claimant.pid !== undefined ? { claimedByPid: claimant.pid } : {}),
+        ...(claimant.sessionId ? { claimedBySession: claimant.sessionId } : {}),
+      });
+      if (updated && updated.itemIds.length > 0 && updated.kind === "execute") {
+        const screen = this.getScreen(updated.screenId);
+        if (screen && screen.status !== "done" && screen.status !== "dismissed" && !screen.archivedAt) {
+          const now = Date.now();
+          const itemStates: Record<string, ItemExecution> = {};
+          for (const itemId of updated.itemIds) {
+            const cur = screen.itemStates?.[itemId];
+            if (cur?.state === "done" || cur?.state === "review" || cur?.state === "deferred") continue;
+            itemStates[itemId] = {
+              state: "running",
+              dispatched: updated.dispatchedVia ?? "cmux",
+              updatedAt: now,
+            };
+          }
+          if (Object.keys(itemStates).length > 0) {
+            this.updateScreen(updated.screenId, { itemStates });
+          }
+        }
+      }
+      this.markDelivered(existing.screenId);
+      return updated;
+    });
+    return tx();
+  }
+
+  claimNextDispatchJob(filter: {
+    screenId?: string;
+    workspace?: string;
+    surfaceId?: string;
+    sessionId?: string;
+    pid?: number;
+  }): DispatchJobRecord | null {
+    const candidates = this.listDispatchJobs({
+      screenId: filter.screenId,
+      workspace: filter.workspace,
+      surfaceId: filter.surfaceId,
+      sessionId: filter.sessionId,
+      statuses: ["queued", "leased", "poked"],
+      limit: 1,
+    });
+    const first = candidates[0];
+    if (!first) return null;
+    return this.claimDispatchJob(first.id, {
+      pid: filter.pid,
+      sessionId: filter.sessionId,
+    });
+  }
+
+  listExpiredLeasedJobs(now = Date.now()): DispatchJobRecord[] {
+    const rows = this.db
+      .query<DispatchJobRow, [number]>(
+        `SELECT * FROM dispatch_jobs
+          WHERE status = 'leased'
+            AND lease_expires_at IS NOT NULL
+            AND lease_expires_at <= ?
+          ORDER BY created_at ASC`,
+      )
+      .all(now);
+    return rows.map(mapDispatchJobRow);
+  }
+
+  ackActiveJobsForScreen(
+    screenId: string,
+    nextStatus: "running" | "completed" = "running",
+  ): number {
+    const now = Date.now();
+    const res = this.db
+      .query(
+        `UPDATE dispatch_jobs
+            SET status = ?,
+                lease_expires_at = NULL,
+                updated_at = ?,
+                claimed_at = COALESCE(claimed_at, ?),
+                completed_at = CASE WHEN ? = 'completed' THEN COALESCE(completed_at, ?) ELSE completed_at END
+          WHERE screen_id = ?
+            AND status IN ('queued', 'leased', 'poked', 'running')`,
+      )
+      .run(nextStatus, now, now, nextStatus, now, screenId);
+    return res.changes;
+  }
+
+  cancelJobsForScreen(screenId: string): number {
+    const now = Date.now();
+    const res = this.db
+      .query(
+        `UPDATE dispatch_jobs
+            SET status = 'cancelled',
+                lease_expires_at = NULL,
+                updated_at = ?,
+                completed_at = COALESCE(completed_at, ?)
+          WHERE screen_id = ?
+            AND status IN ('queued', 'leased', 'poked')`,
+      )
+      .run(now, now, screenId);
+    return res.changes;
   }
 }
