@@ -218,6 +218,7 @@ const VALID_STATUSES = new Set<ScreenStatus>([
   "review",
   "waiting",
   "filed",
+  "deferred",
   "done",
   "superseded",
   "dismissed",
@@ -1837,7 +1838,9 @@ export class PaletteStore {
               ? " [WAITING]"
               : screen.status === "filed"
                 ? " [FILED]"
-                : "";
+                : screen.status === "deferred"
+                  ? " [DEFERRED]"
+                  : "";
 
       lines.push(`## ${title}${statusBadge}`);
       lines.push(`- **Date:** ${formatUtcDate(screen.answeredAt ?? screen.createdAt)}`);

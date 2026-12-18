@@ -42,7 +42,7 @@ type Route =
   | { kind: "finished"; screenId?: string }
   | { kind: "workspace"; workspace: string; screenId?: string }
   | { kind: "agent"; sessionId: string; screenId?: string }
-  | { kind: "deferred" }
+  | { kind: "deferred"; screenId?: string; tab?: "screens" | "files" }
   | { kind: "decisions" }
   | { kind: "archived"; screenId?: string }
   | { kind: "stale"; screenId?: string };
@@ -93,6 +93,10 @@ function isFiledScreen(s: ScreenRecord): boolean {
   return !s.archivedAt && s.status === "filed";
 }
 
+function isDeferredScreen(s: ScreenRecord): boolean {
+  return !s.archivedAt && s.status === "deferred";
+}
+
 function isFinishedScreen(s: ScreenRecord): boolean {
   if (s.archivedAt || isStaleStatus(s.status) || isParkedStatus(s.status) || isInProgressScreen(s) || isToReviewScreen(s)) return false;
   if (s.status === "done" || s.status === "answered") return true;
@@ -133,7 +137,11 @@ function parseRoute(pathname: string, search: string): Route {
     return { kind: "decisions" };
   }
   if (clean === "/deferred") {
-    return { kind: "deferred" };
+    return {
+      kind: "deferred",
+      screenId: queryScreenId,
+      tab: params.get("tab") === "files" ? "files" : undefined,
+    };
   }
   if (clean === "/archived") {
     return { kind: "archived", screenId: queryScreenId };
@@ -305,7 +313,9 @@ function App() {
             if (target) {
               const cur = routeRef.current;
               const currentlyViewingId =
-                cur.kind !== "decisions" && cur.kind !== "deferred" ? cur.screenId : undefined;
+                cur.kind !== "decisions" && !(cur.kind === "deferred" && cur.tab === "files")
+                  ? cur.screenId
+                  : undefined;
               const inDifferentWorkspace =
                 cur.kind === "workspace" && cur.workspace !== target.workspace;
 
@@ -415,6 +425,11 @@ function App() {
     [screens],
   );
 
+  const deferredCount = useMemo(
+    () => screens.filter(isDeferredScreen).length,
+    [screens],
+  );
+
   const finishedCount = useMemo(
     () => screens.filter((s) => !liveWorkingAgentsByScreen.has(s.id) && isFinishedScreen(s)).length,
     [screens, liveWorkingAgentsByScreen],
@@ -508,14 +523,15 @@ function App() {
       case "archived":
         return screens.filter((s) => Boolean(s.archivedAt));
       case "decisions":
-      case "deferred":
         return [];
+      case "deferred":
+        return route.tab === "files" ? [] : screens.filter(isDeferredScreen);
     }
   }, [screens, route, liveAgents]);
 
   // Active screen for Pane 3
   const activeScreen = useMemo(() => {
-    if (route.kind === "decisions" || route.kind === "deferred") return null;
+    if (route.kind === "decisions" || (route.kind === "deferred" && route.tab === "files")) return null;
     if (route.screenId) {
       return screens.find((s) => s.id === route.screenId) ?? null;
     }
@@ -544,6 +560,8 @@ function App() {
         navigate(`/waiting?s=${encodeURIComponent(screen.id)}`);
       } else if (route.kind === "filed") {
         navigate(`/filed?s=${encodeURIComponent(screen.id)}`);
+      } else if (route.kind === "deferred") {
+        navigate(`/deferred?s=${encodeURIComponent(screen.id)}`);
       } else if (route.kind === "finished") {
         navigate(`/finished?s=${encodeURIComponent(screen.id)}`);
       } else if (route.kind === "archived") {
@@ -636,7 +654,7 @@ function App() {
       case "decisions":
         return { title: "Decisions", subtitle: undefined };
       case "deferred":
-        return { title: "Deferred", subtitle: undefined };
+        return { title: "Deferred", subtitle: "Backlogged screens for later" };
     }
   }, [route, workspaces, liveAgents]);
 
@@ -671,6 +689,7 @@ function App() {
           toReviewCount={toReviewCount}
           waitingCount={waitingCount}
           filedCount={filedCount}
+          deferredCount={deferredCount}
           finishedCount={finishedCount}
           staleCount={staleCount}
           archivedCount={archivedCount}
@@ -688,7 +707,7 @@ function App() {
         {/* Full-width Decisions / Deferred view OR 2-pane Triage + Canvas */}
         {route.kind === "decisions" ? (
           <DecisionsView workspaces={workspaces} userName={userName} onNavigate={navigate} />
-        ) : route.kind === "deferred" ? (
+        ) : route.kind === "deferred" && route.tab === "files" ? (
           <DeferredView onNavigate={navigate} />
         ) : (
           <div className="relative flex min-w-0 flex-1 overflow-hidden">
@@ -700,7 +719,12 @@ function App() {
               isGlobalView={route.kind !== "workspace"}
               isArchivedView={route.kind === "archived"}
               isStaleView={route.kind === "stale"}
-              isFinishedView={route.kind === "finished" || route.kind === "waiting" || route.kind === "filed"}
+              isFinishedView={
+                route.kind === "finished" ||
+                route.kind === "waiting" ||
+                route.kind === "filed" ||
+                route.kind === "deferred"
+              }
               screens={listScreens}
               workingAgentsByScreen={liveWorkingAgentsByScreen}
               onLoadOlder={loadOlder}

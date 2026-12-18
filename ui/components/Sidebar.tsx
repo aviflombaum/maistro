@@ -94,6 +94,7 @@ interface SidebarProps {
   toReviewCount: number;
   waitingCount: number;
   filedCount: number;
+  deferredCount: number;
   finishedCount: number;
   staleCount: number;
   archivedCount: number;
@@ -129,6 +130,7 @@ export function Sidebar({
   toReviewCount,
   waitingCount,
   filedCount,
+  deferredCount,
   finishedCount,
   staleCount,
   archivedCount,
@@ -321,6 +323,22 @@ export function Sidebar({
               </a>
             </TooltipTrigger>
             <TooltipContent side="right">Filed ({filedCount})</TooltipContent>
+          </Tooltip>
+
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <a
+                href="/deferred"
+                onClick={handleLink("/deferred")}
+                className={cn(
+                  "flex size-8 items-center justify-center rounded-md transition-colors hover:bg-accent",
+                  activeView === "deferred" && "bg-accent text-accent-foreground",
+                )}
+              >
+                <CornerUpRight className="size-4" />
+              </a>
+            </TooltipTrigger>
+            <TooltipContent side="right">Deferred ({deferredCount})</TooltipContent>
           </Tooltip>
 
           <Tooltip>
@@ -617,6 +635,13 @@ export function Sidebar({
             icon={<CornerUpRight className="size-3.5" />}
             label="Deferred"
             onClick={handleLink("/deferred")}
+            trailing={
+              deferredCount > 0 ? (
+                <span className="font-mono text-[11px] text-indigo-600 dark:text-indigo-400">
+                  {deferredCount}
+                </span>
+              ) : null
+            }
           />
           <NavRow
             href="/finished"

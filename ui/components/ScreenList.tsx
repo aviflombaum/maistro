@@ -5,6 +5,7 @@ import {
   Ban,
   Check,
   CheckSquare,
+  CornerUpRight,
   Eye,
   FileText,
   Flag,
@@ -752,6 +753,17 @@ export function ScreenList({
             >
               <FolderCheck className="size-3" />
               File
+            </Button>
+
+            <Button
+              type="button"
+              variant="outline"
+              size="xs"
+              className="h-6 px-2 text-indigo-600 dark:text-indigo-400"
+              onClick={() => applyBulk({ status: "deferred" })}
+            >
+              <CornerUpRight className="size-3" />
+              Defer
             </Button>
 
             <Button

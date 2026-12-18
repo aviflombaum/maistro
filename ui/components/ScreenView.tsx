@@ -153,6 +153,7 @@ const ALL_STATUSES: ScreenStatus[] = [
   "review",
   "waiting",
   "filed",
+  "deferred",
   "done",
   "superseded",
   "dismissed",
@@ -1371,6 +1372,21 @@ export function ScreenView({
                   >
                     <FolderCheck className="size-3.5 text-teal-500" />
                     <span>{screen.status === "filed" ? "Reopen from Filed" : "File (Done for now)"}</span>
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    onClick={() =>
+                      onUpdateScreen(screen.id, {
+                        status:
+                          screen.status === "deferred"
+                            ? screen.mode === "show"
+                              ? "shown"
+                              : "answered"
+                            : "deferred",
+                      })
+                    }
+                  >
+                    <CornerUpRight className="size-3.5 text-indigo-500" />
+                    <span>{screen.status === "deferred" ? "Reopen from Backlog" : "Defer to Backlog"}</span>
                   </DropdownMenuItem>
 
                   <DropdownMenuSeparator />
