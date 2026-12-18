@@ -16,6 +16,7 @@ Each screen has one primary `status` plus an orthogonal `archived` flag:
 | `review` | Agent finished work and moved screen/item(s) to **To Review** for the user to inspect & approve |
 | `waiting` | Delegated or waiting on someone else |
 | `filed` | Done for now / kept for reference |
+| `deferred` | Backlogged for later via `maistro defer` or the UI |
 | `done` | Completed & approved (auto-promoted when all tracked items are `done`/`deferred`, or marked explicitly via `maistro done`) |
 | `superseded` | Replaced by a newer screen (optionally linked via `supersededBy`) |
 | `dismissed` | Stale, duplicate, or no-longer-needed ask closed without answering |

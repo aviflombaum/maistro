@@ -1,10 +1,10 @@
 ---
 name: maistro
-version: 1.4.0
+version: 1.5.0
 description: mAIstro — persistent, zero-token WebSocket agent orchestration inbox and SQLite decision ledger (CLI: `maistro`) for interactive decisions, architecture reviews, audits, plans, flow diagrams, inline Q&A, and code diffs. Use instead of writing long Markdown responses/artifacts or multi-part terminal questions whenever presenting structured findings or asking the user to make design/plan decisions.
 ---
 
-# `mAIstro` (v1.4.0)
+# `mAIstro` (v1.5.0)
 
 `mAIstro` (`maistro`) is a persistent local daemon (`http://127.0.0.1:4747`) with a workspace-scoped triage inbox (`/w/<workspace>/<screenId>`) and a durable SQLite decision ledger (`~/.local/state/maistro/palette.db`).
 
@@ -19,6 +19,7 @@ description: mAIstro — persistent, zero-token WebSocket agent orchestration in
   - Fully finished (no review needed): `maistro done <screenId> [itemId...] --note "<brief summary>" [--artifact <absPath>]`
   - Delegated / waiting on someone else: `maistro waiting <screenId> [--note "<who/what>"]`
   - Done for now / kept for reference: `maistro file <screenId> [--note "<summary>"]`
+  - Deferred to backlog for later: `maistro defer <screenId> [--note "<summary>"]`
   - Blocked/failed: `maistro item-state <screenId> <itemId> failed --note "<reason>"`
   - Attach/unlink local file or URL anytime: `maistro artifact add <screenId> <absPath> [--title "<label>"] [--block <itemId>]`
   - Attach/unlink PR anytime (separate from artifacts): `maistro pr add <screenId> <prUrl> [--title "<label>"] [--block <itemId>] [--status open|draft|merged|closed]` / `maistro pr remove <screenId> <prIdOrUrl>`
@@ -61,6 +62,7 @@ maistro review <screenId> [itemId...] [--note "<summary>"] [--artifact <path>...
 maistro done <screenId> [itemId...] [--note "<summary>"] [--artifact <path>...]
 maistro waiting <screenId...> [--note "<summary>"]
 maistro file <screenId...> [--note "<summary>"]
+maistro defer <screenId...> [--note "<summary>"]
 maistro artifact add <screenId> <path> [--title "<label>"] [--block <itemId>]
 maistro artifact remove <screenId> <artifactIdOrPath>
 maistro pr add <screenId> <prUrl> [--title "<label>"] [--block <itemId>] [--status open|draft|merged|closed]
@@ -69,7 +71,7 @@ maistro item-state <screenId> <itemId> <running|queued|review|done|failed|deferr
 maistro reply <screenId> <itemId> [--message-id <id>] [--author <name>] "<answer>"
 
 # Browse ledger, triage, prune stale waiters & recover answers
-maistro history [--workspace <slug>] [--tag <tag>] [--status pending|answered|shown|review|waiting|filed|done|superseded|dismissed] [--undelivered] [--limit N] [--json]
+maistro history [--workspace <slug>] [--tag <tag>] [--status pending|answered|shown|review|waiting|filed|deferred|done|superseded|dismissed] [--undelivered] [--limit N] [--json]
 maistro get <screenId> [--mark-delivered] [--json]
 maistro wait <screenId>
 maistro update <screenId> [--title T] [--workspace W] [--status ...] [--priority p0|p1|p2|p3|clear] [--artifact <path>...] [--remove-artifact <id|path>...] [--add-tag T] [--remove-tag T] [--note N] [--superseded-by ID] [--archive|--unarchive]

@@ -4,6 +4,13 @@ All notable changes to **mAIstro** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.5.0] - 2026-12-18
+
+### Added
+
+- **Defer screens to backlog (`deferred` status & `maistro defer`):** Park whole screens in a dedicated backlog instead of filing or archiving them. Defer or reopen screens from the screen action menu (**Defer to Backlog** / **Reopen from Backlog**), bulk-defer selected screens from the list toolbar, or run `maistro defer <screenId...> [--note "<summary>"]` from the CLI. `maistro history --status deferred` and Markdown exports (`[DEFERRED]`) support the new status.
+- **Deferred backlog view in the sidebar:** The **Deferred** view (`/deferred`) now displays backlogged screens with a sidebar count badge and full 2-pane triage and detail inspection; punted item Markdown files remain available at `/deferred?tab=files`.
+
 ## [1.4.0] - 2026-12-16
 
 ### Changed

@@ -10,7 +10,7 @@ Guide for coding agents and contributors working on the `maistro` repository its
 
 | Path | Responsibility |
 | --- | --- |
-| `bin/maistro.ts` | Bun CLI entrypoint (`ask`, `show`, `validate`, `jobs`, `claim`, `start`, `review`, `done`, `waiting`, `file`, `artifact`, `pr`, `item-state`, `reply`, `workspaces`, `history`, `get`, `wait`, `update`, `move`, `dismiss`, `prune-stale`, `search`, `archive`, `export`, `open`, `completions`, `setup`, `doctor`, `install`, `uninstall`, `upgrade`, `status`, `stop`, `logs`, `version`). |
+| `bin/maistro.ts` | Bun CLI entrypoint (`ask`, `show`, `validate`, `jobs`, `claim`, `start`, `review`, `done`, `waiting`, `file`, `defer`, `artifact`, `pr`, `item-state`, `reply`, `workspaces`, `history`, `get`, `wait`, `update`, `move`, `dismiss`, `prune-stale`, `search`, `archive`, `export`, `open`, `completions`, `setup`, `doctor`, `install`, `uninstall`, `upgrade`, `status`, `stop`, `logs`, `version`). |
 | `src/daemon.ts` | HTTP + WebSocket server (`127.0.0.1:4747`), static UI serving (`dist/ui`), CLI waiter registry, Live Agents poller & dispatcher (`formatExecutePrompt` via `src/terminals/`), inline Q&A thread streaming, deferred/skill endpoints. |
 | `src/terminals/` | Unified `TerminalAdapter` registry (`index.ts`), shared TTY process scanner (`tty.ts`), and first-class adapters for Ghostty (`ghostty.ts`), Rex (`rex.ts`), and `cmux` (`cmux.ts`). See `docs/terminal-adapters.md`. |
 | `src/store.ts` | `PaletteStore` over `bun:sqlite` (WAL mode), additive migrations, decision indexing, search, and automatic screen stage promotion (`running` → `review` → `done`). |
@@ -44,7 +44,7 @@ Guide for coding agents and contributors working on the `maistro` repository its
 
 ## Stage & Lifecycle Model
 
-- **Screen statuses (`ScreenStatus`):** `"pending" | "answered" | "shown" | "review" | "waiting" | "filed" | "done" | "superseded" | "dismissed"` (plus orthogonal `archivedAt`).
+- **Screen statuses (`ScreenStatus`):** `"pending" | "answered" | "shown" | "review" | "waiting" | "filed" | "deferred" | "done" | "superseded" | "dismissed"` (plus orthogonal `archivedAt`).
 - **Item execution states (`ItemExecState`):** `"queued" | "running" | "review" | "done" | "failed" | "deferred"`.
 - **Auto-promotion rules (`src/store.ts` `updateScreen`):**
   - When `itemStates` changes and `status` is not explicitly set:
