@@ -267,6 +267,7 @@ export type ScreenStatus =
   | "review"
   | "waiting"
   | "filed"
+  | "deferred"
   | "done"
   | "superseded"
   | "dismissed";

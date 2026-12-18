@@ -80,7 +80,7 @@ export function isStaleStatus(status: ScreenStatus): boolean {
 }
 
 export function isParkedStatus(status: ScreenStatus): boolean {
-  return status === "waiting" || status === "filed";
+  return status === "waiting" || status === "filed" || status === "deferred";
 }
 
 export function isActiveListStatus(status: ScreenStatus): boolean {
@@ -94,14 +94,15 @@ export function pickDefaultActiveScreen(
     activeTag?: string | null;
   },
 ): ScreenRecord | null {
-  if (opts.routeKind === "decisions" || opts.routeKind === "deferred") return null;
+  if (opts.routeKind === "decisions") return null;
 
   const isActiveDefaultView =
     opts.routeKind !== "archived" &&
     opts.routeKind !== "stale" &&
     opts.routeKind !== "finished" &&
     opts.routeKind !== "waiting" &&
-    opts.routeKind !== "filed";
+    opts.routeKind !== "filed" &&
+    opts.routeKind !== "deferred";
 
   let candidates = opts.activeTag
     ? listScreens.filter((s) => (s.tags ?? []).includes(opts.activeTag!))
@@ -189,6 +190,12 @@ export const STATUS_META: Record<
     dotClass: "bg-teal-500",
     badgeClass:
       "bg-teal-500/15 text-teal-700 dark:text-teal-300 border-teal-500/30",
+  },
+  deferred: {
+    label: "Deferred",
+    dotClass: "bg-indigo-500",
+    badgeClass:
+      "bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border-indigo-500/30",
   },
   done: {
     label: "Done",

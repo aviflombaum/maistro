@@ -35,6 +35,7 @@ const VALID_STATUSES = new Set<ScreenStatus>([
   "review",
   "waiting",
   "filed",
+  "deferred",
   "done",
   "superseded",
   "dismissed",
@@ -899,6 +900,7 @@ const SUBCOMMANDS = [
   "review",
   "done",
   "file",
+  "defer",
   "waiting",
   "artifact",
   "pr",
@@ -1030,6 +1032,8 @@ Commands:
       Mark dispatched item(s) or whole screen as Done (moves to Finished)
   maistro file <screenId...> [--note "<summary>"]
       Mark screen(s) as Filed (done for now / kept for reference)
+  maistro defer <screenId...> [--note "<summary>"]
+      Defer screen(s) to the backlog
   maistro waiting <screenId...> [--note "<summary>"]
       Mark screen(s) as Waiting (delegated / blocked on someone else)
   maistro artifact add <screenId> <path> [--title "<label>"] [--block <itemId>]
@@ -1045,7 +1049,7 @@ Commands:
   maistro workspaces [--json]
       List workspaces with screen, pending, and undelivered counts
   maistro history [--workspace <slug>] [--tag <tag>]
-                  [--status pending|answered|shown|review|waiting|filed|done|superseded|dismissed]
+                  [--status pending|answered|shown|review|waiting|filed|deferred|done|superseded|dismissed]
                   [--undelivered] [--archived] [--limit N] [--json]
       List recorded screens from the SQLite decision ledger (pending* = live waiter)
   maistro get <screenId> [--mark-delivered] [--json]
@@ -1500,11 +1504,12 @@ async function main() {
     return;
   }
 
-  if (cmd === "file" || cmd === "waiting") {
+  if (cmd === "file" || cmd === "waiting" || cmd === "defer") {
     if (positional.length === 0) {
       throw new Error(`Usage: maistro ${cmd} <screenId...> [--note "<summary>"]`);
     }
-    const targetStatus: ScreenStatus = cmd === "file" ? "filed" : "waiting";
+    const targetStatus: ScreenStatus =
+      cmd === "file" ? "filed" : cmd === "defer" ? "deferred" : "waiting";
     const patch: ScreenUpdatePatch = { status: targetStatus };
     if (flags.note !== undefined) patch.notes = flags.note;
     if (flags.artifacts.length > 0) {
