@@ -16,6 +16,7 @@ import { withReply } from "../src/replies.ts";
 import { BacklogView } from "./components/BacklogView.tsx";
 import { CommandPalette } from "./components/CommandPalette.tsx";
 import { DecisionsView } from "./components/DecisionsView.tsx";
+import { NewTicketModal } from "./components/NewTicketModal.tsx";
 import { ScreenList } from "./components/ScreenList.tsx";
 import { ScreenView } from "./components/ScreenView.tsx";
 import { SettingsView } from "./components/SettingsView.tsx";
@@ -226,6 +227,7 @@ function App() {
   const [mobileListOpen, setMobileListOpen] = useState(false);
   const [activeTag, setActiveTag] = useState<string | null>(null);
   const [cmdOpen, setCmdOpen] = useState(false);
+  const [newTicketOpen, setNewTicketOpen] = useState(false);
   const [sweepDoneOpen, setSweepDoneOpen] = useState(false);
   const [liveToasts, setLiveToasts] = useState<NotificationEvent[]>([]);
   const [pendingSwitchScreen, setPendingSwitchScreen] = useState<ScreenRecord | null>(null);
@@ -277,12 +279,15 @@ function App() {
     return () => window.removeEventListener("popstate", onPopState);
   }, []);
 
-  // Global Cmd/Ctrl+K and Cmd/Ctrl+, shortcuts
+  // Global Cmd/Ctrl+K, Cmd/Ctrl+N, and Cmd/Ctrl+, shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setCmdOpen((prev) => !prev);
+      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "n" && !e.shiftKey) {
+        e.preventDefault();
+        setNewTicketOpen(true);
       } else if ((e.metaKey || e.ctrlKey) && e.key === ",") {
         e.preventDefault();
         navigate("/settings");
@@ -748,6 +753,7 @@ function App() {
           onToggleTheme={handleToggleTheme}
           onToggleSound={handleToggleSound}
           onOpenCommand={() => setCmdOpen(true)}
+          onOpenNewTicket={() => setNewTicketOpen(true)}
           onOpenSweepDone={() => setSweepDoneOpen(true)}
           onNavigate={navigate}
         />
@@ -973,6 +979,17 @@ function App() {
           onOpenChange={setCmdOpen}
           workspaces={workspaces}
           screens={screens}
+          onOpenNewTicket={() => setNewTicketOpen(true)}
+          onNavigate={navigate}
+        />
+
+        <NewTicketModal
+          open={newTicketOpen}
+          onOpenChange={setNewTicketOpen}
+          workspaces={workspaces}
+          defaultWorkspace={route.kind === "workspace" ? route.workspace : undefined}
+          defaultDestination={route.kind === "deferred" ? "backlog" : "inbox"}
+          onUpdateScreen={handleUpdateScreen}
           onNavigate={navigate}
         />
       </div>

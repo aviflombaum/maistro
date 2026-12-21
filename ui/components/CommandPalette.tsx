@@ -1,4 +1,4 @@
-import { Archive, BookCheck, CornerUpRight, Hash, Inbox, Layers, Search, Settings, Zap } from "lucide-react";
+import { Archive, BookCheck, CornerUpRight, Hash, Inbox, Layers, Plus, Search, Settings, Zap } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import type { ScreenRecord, WorkspaceSummary } from "../../src/types.ts";
 import { formatRelativeTime, getScreenTitle, STATUS_META } from "../lib/helpers.ts";
@@ -18,6 +18,7 @@ interface CommandPaletteProps {
   onOpenChange: (open: boolean) => void;
   workspaces: WorkspaceSummary[];
   screens: ScreenRecord[];
+  onOpenNewTicket?: () => void;
   onNavigate: (path: string) => void;
 }
 
@@ -26,6 +27,7 @@ export function CommandPalette({
   onOpenChange,
   workspaces,
   screens,
+  onOpenNewTicket,
   onNavigate,
 }: CommandPaletteProps) {
   const [query, setQuery] = useState("");
@@ -162,6 +164,21 @@ export function CommandPalette({
 
         <CommandSeparator />
         <CommandGroup heading="Views">
+          {onOpenNewTicket && (
+            <CommandItem
+              value="new ticket todo create task backlog"
+              onSelect={() => {
+                onOpenChange(false);
+                onOpenNewTicket();
+              }}
+            >
+              <Plus className="size-3.5 text-primary" />
+              <span>New Ticket / To-Do</span>
+              <kbd className="ml-auto rounded border border-border bg-muted px-1 font-mono text-[10px] text-muted-foreground">
+                ⌘N
+              </kbd>
+            </CommandItem>
+          )}
           <CommandItem value="view inbox active" onSelect={() => go("/inbox")}>
             <Inbox className="size-3.5 text-muted-foreground" />
             <span>Inbox</span>

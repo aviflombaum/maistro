@@ -19,6 +19,7 @@ import {
   Moon,
   PanelLeftClose,
   PanelLeftOpen,
+  Plus,
   RefreshCw,
   Search,
   Settings,
@@ -107,6 +108,7 @@ interface SidebarProps {
   onToggleTheme: () => void;
   onToggleSound: () => void;
   onOpenCommand: () => void;
+  onOpenNewTicket: () => void;
   onOpenSweepDone: () => void;
   onNavigate: (path: string) => void;
 }
@@ -144,6 +146,7 @@ export function Sidebar({
   onToggleTheme,
   onToggleSound,
   onOpenCommand,
+  onOpenNewTicket,
   onOpenSweepDone,
   onNavigate,
 }: SidebarProps) {
@@ -513,12 +516,12 @@ export function Sidebar({
         </Button>
       </div>
 
-      {/* Command search trigger */}
-      <div className="p-2.5 pb-1.5">
+      {/* Command search + New Ticket trigger */}
+      <div className="flex items-center gap-1.5 p-2.5 pb-1.5">
         <button
           type="button"
           onClick={onOpenCommand}
-          className="flex h-8 w-full items-center justify-between rounded-md border border-border bg-background/60 px-2.5 text-xs text-muted-foreground transition-colors cursor-pointer hover:bg-accent/60 hover:text-foreground"
+          className="flex h-8 flex-1 items-center justify-between rounded-md border border-border bg-background/60 px-2.5 text-xs text-muted-foreground transition-colors cursor-pointer hover:bg-accent/60 hover:text-foreground"
         >
           <span className="flex items-center gap-2">
             <Search className="size-3.5" />
@@ -528,6 +531,21 @@ export function Sidebar({
             ⌘K
           </kbd>
         </button>
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Button
+              type="button"
+              variant="outline"
+              size="icon-sm"
+              className="h-8 w-8 shrink-0"
+              onClick={onOpenNewTicket}
+              aria-label="New Ticket (⌘N)"
+            >
+              <Plus className="size-3.5" />
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent>New Ticket / To-Do (⌘N)</TooltipContent>
+        </Tooltip>
       </div>
 
       {/* Scrollable nav */}
