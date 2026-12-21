@@ -932,6 +932,26 @@ function formatExecutePrompt(screen: ScreenRecord, response: ScreenResponse): st
     lines.push(`Note: ${response.note.trim()}`);
   }
 
+  const threadEntries = Object.entries(screen.itemThreads ?? {}).filter(
+    ([itemId, msgs]) =>
+      Array.isArray(msgs) &&
+      msgs.length > 0 &&
+      (selected.length === 0 || selected.includes(itemId)),
+  );
+  if (threadEntries.length > 0) {
+    lines.push("Prior Q&A context:");
+    for (const [itemId, msgs] of threadEntries) {
+      const title = blockTitles.get(itemId);
+      const label = title && title !== itemId ? `${title} (${itemId})` : itemId;
+      const tail = msgs.slice(-4);
+      for (const m of tail) {
+        if (!m.text?.trim()) continue;
+        const who = m.role === "user" ? "User" : m.author || "Agent";
+        lines.push(`- [${label}] ${who}: ${m.text.trim().slice(0, 400)}`);
+      }
+    }
+  }
+
   if (screen.artifacts && screen.artifacts.length > 0) {
     lines.push(
       `Linked artifacts:\n${screen.artifacts.map((a) => `- ${a.title ? `${a.title}: ` : ""}${a.path}`).join("\n")}`,

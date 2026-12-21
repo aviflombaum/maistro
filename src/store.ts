@@ -1568,6 +1568,29 @@ export class PaletteStore {
       }
     }
 
+    if (patch.itemComments && typeof patch.itemComments === "object") {
+      const blocks = Array.isArray(existing.spec.blocks) ? (existing.spec.blocks as PaletteBlock[]) : [];
+      const blockTitles = new Map(blocks.map((b) => [b.id, b.title || b.id]));
+      for (const [k, v] of Object.entries(patch.itemComments)) {
+        const isLine = /:L\d+$/.test(k);
+        const kind = isLine ? "line_comment" : "comment";
+        this.db.run(`DELETE FROM decisions WHERE screen_id = ? AND kind = ? AND block_id = ?`, [
+          id,
+          kind,
+          k,
+        ]);
+        if (typeof v === "string" && v.trim()) {
+          const baseId = isLine ? k.replace(/:L\d+$/, "") : k;
+          const label = blockTitles.get(baseId) || k;
+          this.db.run(
+            `INSERT INTO decisions (screen_id, workspace, screen_title, kind, block_id, label, value, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+            [id, nextWorkspace, nextTitle, kind, k, label, v.trim(), now],
+          );
+        }
+      }
+    }
+
     return this.getScreen(id);
   }
 

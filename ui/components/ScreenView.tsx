@@ -27,6 +27,7 @@ import {
   Link2,
   ListTodo,
   MessageSquare,
+  MoreHorizontal,
   Pencil,
   Play,
   Plus,
@@ -62,6 +63,7 @@ import type {
   ScreenUpdatePatch,
   TableBlock,
   TaskBlock,
+  UiConfigSnapshot,
   WorkspaceSummary,
 } from "../../src/types.ts";
 import {
@@ -132,6 +134,7 @@ interface ScreenViewProps {
   workspaces: WorkspaceSummary[];
   theme: "dark" | "light";
   userName?: string;
+  features?: UiConfigSnapshot["features"];
   pendingSwitchScreen?: ScreenRecord | null;
   onDismissSwitchToast: () => void;
   onNavigate: (path: string) => void;
@@ -236,6 +239,7 @@ export function ScreenView({
   workspaces,
   theme,
   userName = "You",
+  features,
   pendingSwitchScreen,
   onDismissSwitchToast,
   onNavigate,
@@ -2555,72 +2559,85 @@ export function ScreenView({
                         </Button>
 
                         {isActionable && (
-                          <>
-                            <Select
-                              value={itemPriority ?? "none"}
-                              onValueChange={(val) => {
-                                onUpdateScreen(screen.id, {
-                                  itemPriorities: {
-                                    [block.id]: val === "none" ? null : (val as ItemPriority),
-                                  },
-                                });
-                              }}
-                            >
-                              <SelectTrigger
-                                className={cn(
-                                  "h-6 w-auto min-w-[60px] gap-1 border-transparent bg-transparent px-1.5 font-mono text-[10.5px] shadow-none hover:border-border hover:bg-accent/60",
-                                  itemPriority === "p0" && "text-rose-600 dark:text-rose-400 font-semibold",
-                                  itemPriority === "p1" && "text-amber-600 dark:text-amber-400 font-semibold",
-                                  itemPriority === "p2" && "text-sky-600 dark:text-sky-400 font-medium",
-                                  itemPriority === "p3" && "text-muted-foreground",
-                                  !itemPriority && "text-muted-foreground/70",
-                                )}
-                                aria-label="Item priority"
+                          <Tooltip>
+                            <TooltipTrigger asChild>
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="xs"
+                                disabled={Boolean(deferringItemId)}
+                                className="h-6 px-1.5 text-[11px] text-muted-foreground hover:text-foreground"
+                                onClick={() => void handleDeferItem(block)}
                               >
-                                <SelectValue />
-                              </SelectTrigger>
-                              <SelectContent>
-                                <SelectItem value="none">No prio</SelectItem>
-                                <SelectItem value="p0">P0 · Urgent</SelectItem>
-                                <SelectItem value="p1">P1 · High</SelectItem>
-                                <SelectItem value="p2">P2 · Medium</SelectItem>
-                                <SelectItem value="p3">P3 · Low</SelectItem>
-                              </SelectContent>
-                            </Select>
-
-                            <Tooltip>
-                              <TooltipTrigger asChild>
-                                <Button
-                                  type="button"
-                                  variant="ghost"
-                                  size="xs"
-                                  disabled={Boolean(deferringItemId)}
-                                  className="h-6 px-1.5 text-[11px] text-muted-foreground hover:text-foreground"
-                                  onClick={() => void handleDeferItem(block)}
-                                >
-                                  <CornerUpRight className="size-3" />
-                                  <span>{isDeferringThis ? "Punting…" : "Punt"}</span>
-                                </Button>
-                              </TooltipTrigger>
-                              <TooltipContent>
-                                Defer to .maistro/deferred/ (gitignored Markdown)
-                              </TooltipContent>
-                            </Tooltip>
-                          </>
+                                <CornerUpRight className="size-3" />
+                                <span>{isDeferringThis ? "Punting…" : "Punt"}</span>
+                              </Button>
+                            </TooltipTrigger>
+                            <TooltipContent>
+                              Defer to Backlog (.maistro/deferred/)
+                            </TooltipContent>
+                          </Tooltip>
                         )}
 
-                        <Tooltip>
-                          <TooltipTrigger asChild>
+                        {itemPriority && (
+                          <Badge
+                            variant="outline"
+                            className={cn(
+                              "px-1.5 py-0 font-mono text-[10px] uppercase",
+                              itemPriority === "p0" && "border-rose-500/40 text-rose-600 dark:text-rose-400",
+                              itemPriority === "p1" && "border-amber-500/40 text-amber-600 dark:text-amber-400",
+                              itemPriority === "p2" && "border-sky-500/40 text-sky-600 dark:text-sky-400",
+                              itemPriority === "p3" && "text-muted-foreground",
+                            )}
+                          >
+                            {itemPriority}
+                          </Badge>
+                        )}
+
+                        <DropdownMenu>
+                          <DropdownMenuTrigger asChild>
                             <Button
                               type="button"
                               variant="ghost"
-                              size="xs"
-                              className={cn(
-                                "h-6 px-1.5 text-[11px]",
-                                isActionable
-                                  ? "text-muted-foreground hover:text-foreground"
-                                  : "text-primary/80 hover:bg-primary/10 hover:text-primary",
-                              )}
+                              size="icon-xs"
+                              className="h-6 w-6 text-muted-foreground hover:text-foreground"
+                              aria-label="More item actions"
+                              title="More actions"
+                            >
+                              <MoreHorizontal className="size-3.5" />
+                            </Button>
+                          </DropdownMenuTrigger>
+                          <DropdownMenuContent align="start" className="w-48">
+                            {isActionable && (
+                              <>
+                                <DropdownMenuLabel className="text-[10.5px] text-muted-foreground">
+                                  Priority
+                                </DropdownMenuLabel>
+                                {(["p0", "p1", "p2", "p3", "none"] as const).map((p) => (
+                                  <DropdownMenuItem
+                                    key={p}
+                                    onClick={() =>
+                                      onUpdateScreen(screen.id, {
+                                        itemPriorities: {
+                                          [block.id]: p === "none" ? null : p,
+                                        },
+                                      })
+                                    }
+                                  >
+                                    <Flag className="size-3 text-muted-foreground" />
+                                    <span className="font-mono text-xs uppercase">
+                                      {p === "none" ? "Clear priority" : p}
+                                    </span>
+                                    {(itemPriority ?? "none") === p && (
+                                      <Check className="ml-auto size-3 text-primary" />
+                                    )}
+                                  </DropdownMenuItem>
+                                ))}
+                                <DropdownMenuSeparator />
+                              </>
+                            )}
+
+                            <DropdownMenuItem
                               onClick={() => {
                                 const nextActionable = !isActionable;
                                 onUpdateScreen(screen.id, {
@@ -2638,83 +2655,61 @@ export function ScreenView({
                             >
                               {isActionable ? (
                                 <>
-                                  <Info className="size-3" />
+                                  <Info className="size-3.5" />
                                   <span>Move to Info</span>
                                 </>
                               ) : (
                                 <>
-                                  <ListTodo className="size-3" />
+                                  <ListTodo className="size-3.5" />
                                   <span>Make Task</span>
                                 </>
                               )}
-                            </Button>
-                          </TooltipTrigger>
-                          <TooltipContent>
-                            {isActionable
-                              ? "Demote to read-only Context & Findings"
-                              : "Promote to an executable Task"}
-                          </TooltipContent>
-                        </Tooltip>
+                            </DropdownMenuItem>
 
-                        <Tooltip>
-                          <TooltipTrigger asChild>
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="xs"
-                              className="h-6 px-1.5 text-[11px] text-muted-foreground hover:text-sky-500"
-                              onClick={() => {
-                                setSkillDrawerBlock(null);
-                                setReviewDrawerBlock(null);
-                                setResearchDrawerBlock(block);
-                              }}
-                            >
-                              <Compass className="size-3" />
-                              <span>Research</span>
-                            </Button>
-                          </TooltipTrigger>
-                          <TooltipContent>Dig deeper / research with suggested skills</TooltipContent>
-                        </Tooltip>
+                            {(features?.researchDrawer ||
+                              features?.aiReviewDrawer ||
+                              features?.createSkillDrawer) && <DropdownMenuSeparator />}
 
-                        <Tooltip>
-                          <TooltipTrigger asChild>
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="xs"
-                              className="h-6 px-1.5 text-[11px] text-muted-foreground hover:text-violet-500"
-                              onClick={() => {
-                                setSkillDrawerBlock(null);
-                                setResearchDrawerBlock(null);
-                                setReviewDrawerBlock(block);
-                              }}
-                            >
-                              <Scale className="size-3" />
-                              <span>Review</span>
-                            </Button>
-                          </TooltipTrigger>
-                          <TooltipContent>Cross-model review (Claude / Codex / Gemini + skills)</TooltipContent>
-                        </Tooltip>
+                            {features?.researchDrawer && (
+                              <DropdownMenuItem
+                                onClick={() => {
+                                  setSkillDrawerBlock(null);
+                                  setReviewDrawerBlock(null);
+                                  setResearchDrawerBlock(block);
+                                }}
+                              >
+                                <Compass className="size-3.5 text-sky-500" />
+                                <span>Deep Research</span>
+                              </DropdownMenuItem>
+                            )}
 
-                        <Tooltip>
-                          <TooltipTrigger asChild>
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="xs"
-                              className="h-6 px-1.5 text-[11px] text-muted-foreground hover:text-primary"
-                              onClick={() => {
-                                setResearchDrawerBlock(null);
-                                setReviewDrawerBlock(null);
-                                setSkillDrawerBlock(block);
-                              }}
-                            >
-                              <Sparkles className="size-3" />
-                              <span>Skill</span>
-                            </Button>
-                          </TooltipTrigger>
-                          <TooltipContent>Create a skill from this item</TooltipContent>
-                        </Tooltip>
+                            {features?.aiReviewDrawer && (
+                              <DropdownMenuItem
+                                onClick={() => {
+                                  setSkillDrawerBlock(null);
+                                  setResearchDrawerBlock(null);
+                                  setReviewDrawerBlock(block);
+                                }}
+                              >
+                                <Scale className="size-3.5 text-violet-500" />
+                                <span>AI Critique</span>
+                              </DropdownMenuItem>
+                            )}
+
+                            {features?.createSkillDrawer && (
+                              <DropdownMenuItem
+                                onClick={() => {
+                                  setResearchDrawerBlock(null);
+                                  setReviewDrawerBlock(null);
+                                  setSkillDrawerBlock(block);
+                                }}
+                              >
+                                <Sparkles className="size-3.5 text-primary" />
+                                <span>Create Skill</span>
+                              </DropdownMenuItem>
+                            )}
+                          </DropdownMenuContent>
+                        </DropdownMenu>
                       </div>
 
                       {/* 1-line muted summary */}

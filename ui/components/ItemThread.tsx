@@ -129,8 +129,8 @@ export function ItemThread({
         className="min-h-[44px] bg-background/80 text-xs"
         placeholder={
           hasThread
-            ? `Follow up on "${block.title || block.id}"…`
-            : `Ask a question or leave a comment on "${block.title || block.id}"…`
+            ? `Follow up or leave a comment on "${block.title || block.id}"…`
+            : `Leave a comment on "${block.title || block.id}" (auto-saved & sent on Execute)…`
         }
         value={blockComment}
         onChange={(e) => onChange(e.target.value)}
@@ -138,12 +138,15 @@ export function ItemThread({
         onBlur={(e) => onBlur(e.currentTarget.value)}
         onKeyDown={(e) => {
           if (
-            (e.shiftKey || e.metaKey || e.ctrlKey) &&
+            e.shiftKey &&
             e.key === "Enter" &&
             (blockComment.trim() || blockAttachments.length > 0)
           ) {
             e.preventDefault();
             onSend();
+          } else if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+            e.preventDefault();
+            onBlur(blockComment);
           }
         }}
       />
@@ -152,36 +155,51 @@ export function ItemThread({
         uploading={uploading}
         onRemove={onRemove}
       />
-      <div className="flex items-center justify-between gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="text-[10.5px] text-muted-foreground">
-          {hasThread
-            ? "⇧↵ or ⌘↵ to reply · paste images · Enter for newline"
-            : "Auto-saved · paste images · ⇧↵ or ⌘↵ to ask"}
+          {blockComment.trim()
+            ? "Comment auto-saved · paste images · ⇧↵ to ask agent"
+            : "Passive comment (auto-saved) · paste images · or Ask Agent"}
         </span>
-        <Button
-          type="button"
-          size="xs"
-          variant="secondary"
-          disabled={
-            (!blockComment.trim() && blockAttachments.length === 0) ||
-            sending
-          }
-          onMouseDown={(e) => e.preventDefault()}
-          onClick={onSend}
-          className="h-6 gap-1 px-2 text-[11px]"
-        >
-          <Send className="size-3" />
-          <span>
-            {sending
-              ? "Sending…"
-              : hasThread
-                ? "Reply"
-                : "Ask Question"}
-          </span>
-          <kbd className="rounded bg-background/70 px-1 font-mono text-[9.5px] text-muted-foreground">
-            ⇧↵
-          </kbd>
-        </Button>
+        <div className="flex items-center gap-1.5">
+          <Button
+            type="button"
+            size="xs"
+            variant="ghost"
+            disabled={!blockComment.trim()}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => onBlur(blockComment)}
+            className="h-6 px-2 text-[11px] text-muted-foreground hover:text-foreground"
+            title="Save passive comment without invoking an agent (⌘↵)"
+          >
+            Save Comment
+          </Button>
+          <Button
+            type="button"
+            size="xs"
+            variant="secondary"
+            disabled={
+              (!blockComment.trim() && blockAttachments.length === 0) ||
+              sending
+            }
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={onSend}
+            className="h-6 gap-1 px-2 text-[11px]"
+            title="Send this as an inline Q&A question to the agent (⇧↵)"
+          >
+            <Send className="size-3" />
+            <span>
+              {sending
+                ? "Asking…"
+                : hasThread
+                  ? "Reply to Agent"
+                  : "Ask Agent"}
+            </span>
+            <kbd className="rounded bg-background/70 px-1 font-mono text-[9.5px] text-muted-foreground">
+              ⇧↵
+            </kbd>
+          </Button>
+        </div>
       </div>
     </div>
   );

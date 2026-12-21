@@ -848,6 +848,7 @@ function App() {
                   workspaces={workspaces}
                   theme={theme}
                   userName={userName}
+                  features={uiConfig.features}
                   pendingSwitchScreen={pendingSwitchScreen}
                   onDismissSwitchToast={() => setPendingSwitchScreen(null)}
                   onNavigate={navigate}
