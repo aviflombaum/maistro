@@ -1712,7 +1712,7 @@ export class PaletteStore {
       SELECT * FROM screens WHERE rowid IN (
         SELECT rowid FROM recent
         UNION SELECT rowid FROM edited
-        UNION SELECT rowid FROM screens WHERE archived_at IS NULL AND status = 'pending'
+        UNION SELECT rowid FROM screens WHERE archived_at IS NULL AND status IN ('pending', 'review')
       )
       ORDER BY created_at, rowid
     `).all();

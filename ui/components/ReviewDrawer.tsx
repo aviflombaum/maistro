@@ -25,7 +25,7 @@ const REVIEWERS: Array<{
 }> = [
   { value: "codex", label: "Codex", hint: "Invariants & edge cases", defaultSkill: "delegate-codex" },
   { value: "claude", label: "Claude", hint: "Design, UX & polish", defaultSkill: "delegate-claude" },
-  { value: "gemini", label: "Gemini", hint: "Wide-context drift" },
+  { value: "gemini", label: "Gemini", hint: "Wide-context drift", defaultSkill: "delegate-agy" },
 ];
 
 const LENSES: Array<{ value: ReviewRequest["lens"]; label: string }> = [
@@ -135,7 +135,7 @@ export function ReviewDrawer({
           <Scale className="size-4 shrink-0 text-violet-500" />
           <div className="min-w-0">
             <h2 className="truncate text-xs font-semibold text-foreground">
-              Cross-Model Review
+              Cross-Model AI Critique
             </h2>
             <p className="truncate text-[11px] text-muted-foreground">
               {block.title || block.id}
@@ -323,7 +323,7 @@ export function ReviewDrawer({
           className="h-8 text-xs"
         >
           <Zap className="size-3.5 fill-current" />
-          {submitting ? "Launching…" : `Request ${reviewer[0]!.toUpperCase()}${reviewer.slice(1)} Review ⚡`}
+          {submitting ? "Launching…" : `Request ${reviewer[0]!.toUpperCase()}${reviewer.slice(1)} Critique ⚡`}
         </Button>
       </div>
     </aside>

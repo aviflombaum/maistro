@@ -1616,7 +1616,7 @@ async function handleFetch(
           "ce-doc-review", "ce-code-review", "ce-plan", "ce-bakeoff",
         ]);
         const reviewBoost = new Set([
-          "delegate-claude", "delegate-codex", "ce-code-review", "ce-doc-review",
+          "delegate-claude", "delegate-codex", "delegate-agy", "ce-code-review", "ce-doc-review",
           "ce-pov", "ce-bakeoff", "ce-simplify-code", "audit-flow", "design-conventions",
         ]);
         const activeBoost = mode === "review" ? reviewBoost : researchBoost;
@@ -2892,7 +2892,8 @@ async function handleFetch(
           summary?: string,
           targetIds: string[] = selectedItems,
         ) => {
-          if (targetIds.length === 0) return;
+          // Cross-model AI critique ("review") should not kick items out of To Review / Done
+          if (action === "review" || targetIds.length === 0) return;
           const now = Date.now();
           const itemStates: Record<
             string,

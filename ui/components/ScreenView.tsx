@@ -2080,6 +2080,45 @@ export function ScreenView({
             </div>
           )}
 
+          {/* Ready for Review banner (explicit sign-off instead of burying Approve inside Actions) */}
+          {features?.reviewStage !== false &&
+            (screen.status === "review" ||
+              Object.values(screen.itemStates ?? {}).some((st) => st.state === "review")) &&
+            screen.status !== "done" && (
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-purple-500/35 bg-purple-500/10 px-6 py-2.5 text-xs text-purple-900 dark:text-purple-200">
+                <span className="flex items-center gap-2 font-medium">
+                  <Eye className="size-3.5 shrink-0 text-purple-600 dark:text-purple-400" />
+                  <span>Ready for review — sign off to complete, or leave a comment to request changes.</span>
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <Button
+                    type="button"
+                    size="xs"
+                    className="h-7 gap-1 bg-emerald-600 px-2.5 text-xs text-white hover:bg-emerald-700"
+                    onClick={() => {
+                      const nextItemStates: Record<
+                        string,
+                        { state: "done"; updatedAt: number; summary?: string }
+                      > = {};
+                      const now = Date.now();
+                      for (const [id, st] of Object.entries(screen.itemStates ?? {})) {
+                        if (st.state === "review" || st.state === "running" || st.state === "queued") {
+                          nextItemStates[id] = { ...st, state: "done", updatedAt: now };
+                        }
+                      }
+                      onUpdateScreen(screen.id, {
+                        status: "done",
+                        ...(Object.keys(nextItemStates).length > 0 ? { itemStates: nextItemStates } : {}),
+                      });
+                    }}
+                  >
+                    <Check className="size-3.5" />
+                    <span>Approve &amp; Complete</span>
+                  </Button>
+                </div>
+              </div>
+            )}
+
           {/* Answered status bar */}
           {screen.status === "answered" && (
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-emerald-500/30 bg-emerald-500/8 px-6 py-2 text-xs text-emerald-700 dark:text-emerald-300">
@@ -2530,7 +2569,7 @@ export function ScreenView({
                               {itemExec?.state === "done"
                                 ? "Done"
                                 : itemExec?.state === "review"
-                                  ? "Approve Done"
+                                  ? "Approve"
                                   : "Mark Done"}
                             </span>
                           </Button>
