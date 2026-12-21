@@ -61,11 +61,13 @@ To change ports, edit `port` in the config below and rerun `maistro setup`. Setu
 
 ## 🎯 Highlights
 
-- **🖥️ Native macOS App Shell (`mAIstro.app`):** Frameless AppKit + `WKWebView` wrapper compiled with `swiftc` (zero Chromium/Electron bloat), native dark/light theme sync, live Dock unread badge, `maistro://` deep links, and a macOS **Menu Bar status item** (`wand.and.stars` + live pending count).
+- **🖥️ Native macOS App Shell (`mAIstro.app`):** Frameless AppKit + `WKWebView` wrapper compiled with `swiftc` (zero Chromium/Electron bloat), native dark/light theme sync, live Dock unread badge, `maistro://` deep links, `Settings…` (`⌘,`), and a macOS **Menu Bar status item** (`wand.and.stars` + live pending count).
+- **⚙️ Configurable Settings & Feature Flags (`⌘,`):** Turn optional workflows (`To Review Stage`, `AI Critique`, `Deep Research`, `Create Skill`, `Standalone Q&A`, `Sweep Done`, `Live Agents`) and sidebar views on or off — persisted in `~/.config/maistro/config.json` and synced live between browser and `mAIstro.app`.
+- **📋 Standalone Tickets (`⌘N`) & Priority Backlog:** Create tickets/to-dos with optional sub-tasks directly in mAIstro (no agent required) and manage deferred screens + punted `.maistro/deferred/*.md` items in a unified `P0`–`P3` Backlog view.
 - **🧩 10 Interactive Block Primitives:** `choice`, `checklist`, `task`, `diff` (`@pierre/diffs` with click-to-comment on any line), `code`, `compare`, `flow` (Mermaid), `table`, `metrics`, and `card`.
-- **🔄 End-to-End Stage Pipeline:** `Inbox` → `Queued` → `In Progress` → `To Review` (with attached artifacts & first-class GitHub PR links) → `Done`, with automatic stage promotion in SQLite.
+- **🔄 End-to-End Stage Pipeline & PR Auto-Close:** `Inbox` → `In Progress` → optional `To Review` → `Done`, with attached artifacts, first-class GitHub PR links, and background `gh` sync that marks screens `done` when their PRs merge.
 - **⚡ Built for Ghostty, Rex & `cmux`:** Unified `TerminalAdapter` layer polling active Ghostty, Rex, and `cmux` sessions side-by-side (including native OSC 7501 `program_status` in Rex), 1-click jump to window/tab/pane, and direct atomic prompt dispatch (`maistro claim`) back to the originating agent.
-- **🗄️ Local-First SQLite Decision Ledger:** Every choice, checklist, inline diff comment, and note is indexed in `~/.local/state/maistro/palette.db` (WAL mode). The ledger stays on your Mac. See below for what agents receive.
+- **🗄️ Local-First SQLite Decision Ledger & FTS5 Search:** Every choice, checklist, item comment, diff line comment, and note is indexed in `~/.local/state/maistro/palette.db` (WAL mode) with full-ticket FTS5 search in `⌘K`. The ledger stays on your Mac. See below for what agents receive.
 
 ---
 

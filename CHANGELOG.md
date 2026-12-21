@@ -4,6 +4,31 @@ All notable changes to **mAIstro** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.6.0] - 2026-12-21
+
+### Added
+
+- **Settings & Feature Flags (Web + macOS app):** Configure mAIstro from `/settings`, the sidebar gear icon, `⌘K`, or `⌘,` (including `Settings…` in the macOS app menu and status bar menu). Persists to `~/.config/maistro/config.json` via `GET`/`PATCH /api/config` and syncs live over WebSocket so the browser and `mAIstro.app` never drift. Toggle optional workflows (**To Review Stage**, **AI Critique Drawer**, **Deep Research Drawer**, **Create Skill Drawer**, **Standalone Q&A**, **Sweep Done**, **Live Agents**), show/hide sidebar views, auto-hide empty secondary views, set default list sort, and toggle macOS **Launch at Login** directly in-app.
+- **Standalone New Ticket / To-Do modal (`⌘N`):** Create tickets directly in mAIstro without waiting for an agent — click `+` next to Quick Jump, press `⌘N`, or pick **New Ticket / To-Do** in `⌘K`. Set title, workspace, priority (`P0`–`P3`), destination (**Inbox** or **Backlog**), notes, and optional executable sub-tasks.
+- **Unified Priority-Grouped Backlog (`/deferred`):** Combines deferred screens (`status: "deferred"`) grouped by priority (`P0`–`P3` + Unprioritized) with inline priority editing, workspace/priority filters, 1-click **Promote** / **Done**, `+ New Backlog Item`, and a **Punted Files** tab surfacing `.maistro/deferred/*.md` items.
+- **Full-ticket FTS5 search (`GET /api/search` & `⌘K`):** SQLite FTS5 (`porter unicode61`) indexes titles, block bodies, notes, tags, PRs, artifacts, workspaces, and branches (with automatic backfill on startup) so `⌘K` searches across all tickets including archived ones.
+- **Merge-means-done GitHub PR sync (`src/github.ts`):** Quiet background `gh api graphql` poller updates open/draft linked PR chips and automatically marks screens `done` once all linked PRs have merged.
+- **Stage event log (`screen_events` table):** Records status, priority, and archive transitions additively in SQLite for future session insights.
+- **List hover quick-actions & priority filter:** Hover any row in `ScreenList` for 1-click **Mark Done**, **Defer to Backlog**, or **Archive**, and filter lists by priority (`P0`–`P3`).
+
+### Changed
+
+- **Separated passive per-item Comments from Ask Agent (Q&A):** Task item comment boxes now clearly distinguish passive **Save Comment** (`⌘↵`, auto-saved and indexed in Decisions without invoking an LLM) from **Ask Agent** (`⇧↵`), and prior Q&A thread context now flows into `formatExecutePrompt` on execution.
+- **Decluttered task cards:** High-frequency actions (**Mark Done**, **Comment**, **Punt**) stay on each row while secondary actions (**Priority**, **Move to Info / Make Task**, and feature-flagged **Deep Research**, **AI Critique**, **Create Skill**) live in a compact `⋯` overflow menu.
+- **Clearer Review workflow & renamed AI Critique:** When **To Review Stage** is enabled, screens awaiting review display a dedicated top **Ready for Review** bar with **Approve & Complete** instead of burying approval inside `Actions`. Renamed `ReviewDrawer` to **Cross-Model AI Critique**, added `delegate-agy` as Gemini's default skill, and prevented AI Critique launches from kicking items out of `To Review`.
+- **Streamlined default sidebar:** Renamed **Deferred** to **Backlog** and hid secondary views (`Starred`, `Queued`, `Waiting`, `Filed`, `Stale`) by default (all configurable in Settings).
+
+### Fixed
+
+- Fixed `PaletteWsClient` dropping `userName` from WebSocket `StateBroadcast` frames (previously always showing `"You"` in the UI).
+- Fixed dead `Active | Pending | All` tabs rendering on `Finished`, `Waiting`, and `Filed` views where tab filtering was inactive.
+- Fixed auto-promotion marking a screen `done` instead of `deferred` when all tracked items were punted, prevented silent demotion of manually-set `review` screens, and pinned `status = 'review'` screens in `listInboxScreens()`.
+
 ## [1.5.0] - 2026-12-18
 
 ### Added

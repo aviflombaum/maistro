@@ -1,8 +1,8 @@
 # Roadmap
 
-Last updated 2026-12-16, at mAIstro 1.4.0.
+Last updated 2026-12-21, at mAIstro 1.6.0.
 
-This file says what is planned and what is only being considered. The research behind it is in [research/v2-ideas](research/v2-ideas/README.md). Nothing in "Ambitions" is a commitment.
+This file says what is planned and what is only being considered. The research behind it is in [research/v2-ideas](research/v2-ideas/README.md) and [feature-audit](feature-audit/README.md). Nothing in "Ambitions" is a commitment.
 
 ## The rule every item has to fit
 
@@ -17,13 +17,13 @@ mAIstro decides and remembers. It does not execute.
 
 Small changes that ship in ordinary 1.x releases over the coming days and weeks. Each is useful alone.
 
-| # | Change | Why | Research |
+| # | Change | Why | Status / Research |
 | --- | --- | --- | --- |
-| 1 | **Event log.** Record every stage change in a `screen_events` table. No UI. | Insights need it, and history cannot be rebuilt later. | [insights](research/v2-ideas/insights.md) |
-| 2 | **Merge means done.** Read linked PRs with `gh`, file the ticket when they merge, show CI and review state on the PR chip. | Nothing reads GitHub today, so merged PRs still show as open. | [PR loop](research/v2-ideas/pr-loop-and-actions.md) |
-| 3 | **Search that works.** FTS5 over the whole ticket, in `maistro search` and Quick jump. | Search only reads decisions and treats the query as one string. | [recall](research/v2-ideas/search-and-recall.md) |
-| 4 | **Reopen.** Open, Focus or Resume on any ticket, from the session id it already stores. | Finding a ticket is only half of getting back to the work. | [recall](research/v2-ideas/search-and-recall.md) |
-| 5 | **Start a ticket in a terminal.** A "New agent" sheet for Ghostty, Rex and cmux. | First step toward managing agents from mAIstro. | [launching](research/v2-ideas/launching-agents.md) |
+| 1 | **Event log.** Record every stage change in a `screen_events` table. No UI. | Insights need it, and history cannot be rebuilt later. | **Shipped in 1.6.0** · [insights](research/v2-ideas/insights.md) |
+| 2 | **Merge means done.** Read linked PRs with `gh`, mark the ticket done when they merge. | Nothing read GitHub before 1.6.0, so merged PRs stayed open. | **Shipped in 1.6.0** (CI/review chips next) · [PR loop](research/v2-ideas/pr-loop-and-actions.md) |
+| 3 | **Search that works.** FTS5 over the whole ticket, in `GET /api/search` and Quick jump (`⌘K`). | Search previously only read decisions as one substring. | **Shipped in 1.6.0** · [recall](research/v2-ideas/search-and-recall.md) |
+| 4 | **Reopen.** Open, Focus or Resume on any ticket, from the session id it already stores. | Finding a ticket is only half of getting back to the work. | Planned · [recall](research/v2-ideas/search-and-recall.md) |
+| 5 | **Start a ticket in a terminal.** A "New agent" sheet for Ghostty, Rex and cmux. | First step toward managing agents from mAIstro. | Planned · [launching](research/v2-ideas/launching-agents.md) |
 
 ## Ambitions: considered for 2.0
 
