@@ -21,6 +21,7 @@ import {
   PanelLeftOpen,
   RefreshCw,
   Search,
+  Settings,
   Sparkles,
   Star,
   Sun,
@@ -32,7 +33,7 @@ import {
   Zap,
 } from "lucide-react";
 import { useEffect, useState } from "react";
-import type { LiveAgentSession, NotificationEvent, WorkspaceSummary } from "../../src/types.ts";
+import type { LiveAgentSession, NotificationEvent, UiConfigSnapshot, WorkspaceSummary } from "../../src/types.ts";
 import { formatRelativeTime, isModifiedClick, nativeUpdater } from "../lib/helpers.ts";
 import { cn } from "../lib/utils.ts";
 import { focusCmuxTarget, type WsConnectionStatus } from "../lib/ws.ts";
@@ -43,7 +44,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover.tsx";
 import { Separator } from "./ui/separator.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip.tsx";
 
-export type SidebarRouteKey = "inbox" | "starred" | "in-progress" | "queued" | "review" | "waiting" | "filed" | "deferred" | "finished" | "decisions" | "stale" | "archived" | "workspace" | "agent";
+export type SidebarRouteKey = "inbox" | "starred" | "in-progress" | "queued" | "review" | "waiting" | "filed" | "deferred" | "finished" | "decisions" | "settings" | "stale" | "archived" | "workspace" | "agent";
 
 type SidebarSectionKey = "views" | "liveAgents" | "workspaces" | "tags";
 type SidebarSectionsState = Record<SidebarSectionKey, boolean>;
@@ -99,6 +100,7 @@ interface SidebarProps {
   staleCount: number;
   archivedCount: number;
   version: string;
+  config?: UiConfigSnapshot;
   theme: "dark" | "light";
   soundEnabled: boolean;
   wsStatus: WsConnectionStatus;
@@ -437,6 +439,22 @@ export function Sidebar({
               </Button>
             </TooltipTrigger>
             <TooltipContent side="right">Switch to {theme === "dark" ? "light" : "dark"}</TooltipContent>
+          </Tooltip>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <a
+                href="/settings"
+                onClick={handleLink("/settings")}
+                aria-label="Settings"
+                className={cn(
+                  "flex size-7 items-center justify-center rounded-md transition-colors hover:bg-accent",
+                  activeView === "settings" && "bg-accent text-accent-foreground",
+                )}
+              >
+                <Settings className="size-3.5" />
+              </a>
+            </TooltipTrigger>
+            <TooltipContent side="right">Settings (⌘,)</TooltipContent>
           </Tooltip>
           <VersionPopover version={version} compact />
           <Tooltip>
@@ -937,6 +955,19 @@ export function Sidebar({
               </Button>
             </TooltipTrigger>
             <TooltipContent>Switch to {theme === "dark" ? "light" : "dark"}</TooltipContent>
+          </Tooltip>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                variant={activeView === "settings" ? "secondary" : "ghost"}
+                size="icon-xs"
+                onClick={() => onNavigate("/settings")}
+                aria-label="Settings"
+              >
+                <Settings className="size-3.5" />
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent>Settings (⌘,)</TooltipContent>
           </Tooltip>
         </div>
       </div>

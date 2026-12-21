@@ -9,6 +9,7 @@ import type {
   ScreenResponse,
   ScreenUpdatePatch,
   StateBroadcast,
+  UiConfigSnapshot,
   WorkspaceSummary,
 } from "../src/types.ts";
 import { withReply } from "../src/replies.ts";
@@ -17,6 +18,7 @@ import { DecisionsView } from "./components/DecisionsView.tsx";
 import { DeferredView } from "./components/DeferredView.tsx";
 import { ScreenList } from "./components/ScreenList.tsx";
 import { ScreenView } from "./components/ScreenView.tsx";
+import { SettingsView } from "./components/SettingsView.tsx";
 import { Sidebar, type SidebarRouteKey } from "./components/Sidebar.tsx";
 import { SweepDoneModal } from "./components/SweepDoneModal.tsx";
 import { Button } from "./components/ui/button.tsx";
@@ -44,8 +46,30 @@ type Route =
   | { kind: "agent"; sessionId: string; screenId?: string }
   | { kind: "deferred"; screenId?: string; tab?: "screens" | "files" }
   | { kind: "decisions" }
+  | { kind: "settings" }
   | { kind: "archived"; screenId?: string }
   | { kind: "stale"; screenId?: string };
+
+const DEFAULT_UI_CONFIG: UiConfigSnapshot = {
+  userName: "You",
+  extraSkillDirs: [],
+  port: 4747,
+  standaloneQA: true,
+  openBehavior: "ask",
+  features: {
+    reviewStage: true,
+    aiReviewDrawer: false,
+    researchDrawer: false,
+    createSkillDrawer: false,
+    sweepDone: true,
+    liveAgents: true,
+  },
+  views: {
+    hidden: ["starred", "queued", "waiting", "filed", "stale"],
+    hideEmptySecondary: true,
+    defaultSort: "pending",
+  },
+};
 
 function matchesLiveAgent(
   s: ScreenRecord,
@@ -136,6 +160,9 @@ function parseRoute(pathname: string, search: string): Route {
   if (clean === "/decisions") {
     return { kind: "decisions" };
   }
+  if (clean === "/settings") {
+    return { kind: "settings" };
+  }
   if (clean === "/deferred") {
     return {
       kind: "deferred",
@@ -191,6 +218,7 @@ function App() {
   const [notifications, setNotifications] = useState<NotificationEvent[]>([]);
   const [version, setVersion] = useState(packageVersion);
   const [userName, setUserName] = useState("You");
+  const [uiConfig, setUiConfig] = useState<UiConfigSnapshot>(DEFAULT_UI_CONFIG);
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [wsStatus, setWsStatus] = useState<WsConnectionStatus>("connecting");
   const [theme, setTheme] = useState<"dark" | "light">(getInitialTheme);
@@ -249,17 +277,20 @@ function App() {
     return () => window.removeEventListener("popstate", onPopState);
   }, []);
 
-  // Global Cmd/Ctrl+K shortcut
+  // Global Cmd/Ctrl+K and Cmd/Ctrl+, shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setCmdOpen((prev) => !prev);
+      } else if ((e.metaKey || e.ctrlKey) && e.key === ",") {
+        e.preventDefault();
+        navigate("/settings");
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
+  }, [navigate]);
 
   // WebSocket lifecycle
   useEffect(() => {
@@ -276,7 +307,12 @@ function App() {
         },
         onState: (state: StateBroadcast) => {
           setVersion(state.version || packageVersion);
-          if (state.userName) setUserName(state.userName);
+          if (state.config) {
+            setUiConfig(state.config);
+            if (state.config.userName) setUserName(state.config.userName);
+          } else if (state.userName) {
+            setUserName(state.userName);
+          }
           setScreens(state.screens);
           setWorkspaces(state.workspaces);
           if (Array.isArray(state.liveAgents)) {
@@ -313,7 +349,9 @@ function App() {
             if (target) {
               const cur = routeRef.current;
               const currentlyViewingId =
-                cur.kind !== "decisions" && !(cur.kind === "deferred" && cur.tab === "files")
+                cur.kind !== "decisions" &&
+                cur.kind !== "settings" &&
+                !(cur.kind === "deferred" && cur.tab === "files")
                   ? cur.screenId
                   : undefined;
               const inDifferentWorkspace =
@@ -523,6 +561,7 @@ function App() {
       case "archived":
         return screens.filter((s) => Boolean(s.archivedAt));
       case "decisions":
+      case "settings":
         return [];
       case "deferred":
         return route.tab === "files" ? [] : screens.filter(isDeferredScreen);
@@ -531,7 +570,13 @@ function App() {
 
   // Active screen for Pane 3
   const activeScreen = useMemo(() => {
-    if (route.kind === "decisions" || (route.kind === "deferred" && route.tab === "files")) return null;
+    if (
+      route.kind === "decisions" ||
+      route.kind === "settings" ||
+      (route.kind === "deferred" && route.tab === "files")
+    ) {
+      return null;
+    }
     if (route.screenId) {
       return screens.find((s) => s.id === route.screenId) ?? null;
     }
@@ -653,8 +698,10 @@ function App() {
         return { title: "Archived", subtitle: "Archived screens" };
       case "decisions":
         return { title: "Decisions", subtitle: undefined };
+      case "settings":
+        return { title: "Settings", subtitle: undefined };
       case "deferred":
-        return { title: "Deferred", subtitle: "Backlogged screens for later" };
+        return { title: "Backlog", subtitle: "Prioritized deferred screens & punted items" };
     }
   }, [route, workspaces, liveAgents]);
 
@@ -694,6 +741,7 @@ function App() {
           staleCount={staleCount}
           archivedCount={archivedCount}
           version={version}
+          config={uiConfig}
           theme={theme}
           soundEnabled={soundEnabled}
           wsStatus={wsStatus}
@@ -704,9 +752,21 @@ function App() {
           onNavigate={navigate}
         />
 
-        {/* Full-width Decisions / Deferred view OR 2-pane Triage + Canvas */}
+        {/* Full-width Decisions / Settings / Deferred view OR 2-pane Triage + Canvas */}
         {route.kind === "decisions" ? (
           <DecisionsView workspaces={workspaces} userName={userName} onNavigate={navigate} />
+        ) : route.kind === "settings" ? (
+          <SettingsView
+            config={uiConfig}
+            theme={theme}
+            soundEnabled={soundEnabled}
+            onToggleTheme={handleToggleTheme}
+            onToggleSound={handleToggleSound}
+            onConfigUpdated={(next) => {
+              setUiConfig(next);
+              if (next.userName) setUserName(next.userName);
+            }}
+          />
         ) : route.kind === "deferred" && route.tab === "files" ? (
           <DeferredView onNavigate={navigate} />
         ) : (

@@ -5,12 +5,46 @@ import { dirname, join } from "node:path";
 
 export type OpenBehavior = "ask" | "always" | "manual";
 
+export type ListDefaultSort = "pending" | "priority" | "newest" | "oldest";
+
+export interface MaistroFeaturesConfig {
+  reviewStage: boolean;
+  aiReviewDrawer: boolean;
+  researchDrawer: boolean;
+  createSkillDrawer: boolean;
+  sweepDone: boolean;
+  liveAgents: boolean;
+}
+
+export interface MaistroViewsConfig {
+  hidden: string[];
+  hideEmptySecondary: boolean;
+  defaultSort: ListDefaultSort;
+}
+
+export const DEFAULT_FEATURES: MaistroFeaturesConfig = {
+  reviewStage: true,
+  aiReviewDrawer: false,
+  researchDrawer: false,
+  createSkillDrawer: false,
+  sweepDone: true,
+  liveAgents: true,
+};
+
+export const DEFAULT_VIEWS: MaistroViewsConfig = {
+  hidden: ["starred", "queued", "waiting", "filed", "stale"],
+  hideEmptySecondary: true,
+  defaultSort: "pending",
+};
+
 export interface MaistroConfig {
   userName?: string;
   extraSkillDirs?: string[];
   port?: number;
   standaloneQA?: boolean;
   openBehavior?: OpenBehavior;
+  features?: Partial<MaistroFeaturesConfig>;
+  views?: Partial<MaistroViewsConfig>;
 }
 
 export interface ResolvedMaistroConfig {
@@ -19,17 +53,25 @@ export interface ResolvedMaistroConfig {
   port: number;
   standaloneQA: boolean;
   openBehavior: OpenBehavior;
+  features: MaistroFeaturesConfig;
+  views: MaistroViewsConfig;
 }
 
 export const CONFIG_PATH = join(homedir(), ".config", "maistro", "config.json");
+
+export function getConfigPath(): string {
+  const override = process.env.MAISTRO_CONFIG_PATH?.trim();
+  return override || CONFIG_PATH;
+}
 
 let cachedGitFirstName: string | null | undefined;
 let warnedInvalidConfig = false;
 
 export function inspectConfigFile(): { exists: boolean; valid: boolean; error?: string } {
-  if (!existsSync(CONFIG_PATH)) return { exists: false, valid: true };
+  const path = getConfigPath();
+  if (!existsSync(path)) return { exists: false, valid: true };
   try {
-    const parsed = JSON.parse(readFileSync(CONFIG_PATH, "utf8")) as unknown;
+    const parsed = JSON.parse(readFileSync(path, "utf8")) as unknown;
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
       return { exists: true, valid: false, error: "Root value must be a JSON object" };
     }
@@ -63,9 +105,10 @@ function getGitFirstName(): string | null {
 }
 
 function readRawConfig(): { config: MaistroConfig; parseError?: string } {
+  const path = getConfigPath();
   try {
-    if (!existsSync(CONFIG_PATH)) return { config: {} };
-    const parsed = JSON.parse(readFileSync(CONFIG_PATH, "utf8")) as unknown;
+    if (!existsSync(path)) return { config: {} };
+    const parsed = JSON.parse(readFileSync(path, "utf8")) as unknown;
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
       return { config: {}, parseError: "Root value must be a JSON object" };
     }
@@ -75,7 +118,7 @@ function readRawConfig(): { config: MaistroConfig; parseError?: string } {
     if (!warnedInvalidConfig) {
       warnedInvalidConfig = true;
       process.stderr.write(
-        `[maistro] Warning: ${CONFIG_PATH} is invalid JSON (${msg}); failing closed with standaloneQA=false until fixed.\n`,
+        `[maistro] Warning: ${path} is invalid JSON (${msg}); failing closed with standaloneQA=false until fixed.\n`,
       );
     }
     return { config: {}, parseError: msg };
@@ -103,14 +146,55 @@ export function loadConfig(): ResolvedMaistroConfig {
     raw.openBehavior === "always" || raw.openBehavior === "manual" || raw.openBehavior === "ask"
       ? raw.openBehavior
       : "ask";
-  return { userName, extraSkillDirs, port, standaloneQA, openBehavior };
+  const rawFeat = raw.features && typeof raw.features === "object" ? raw.features : {};
+  const features: MaistroFeaturesConfig = {
+    reviewStage: typeof rawFeat.reviewStage === "boolean" ? rawFeat.reviewStage : DEFAULT_FEATURES.reviewStage,
+    aiReviewDrawer: typeof rawFeat.aiReviewDrawer === "boolean" ? rawFeat.aiReviewDrawer : DEFAULT_FEATURES.aiReviewDrawer,
+    researchDrawer: typeof rawFeat.researchDrawer === "boolean" ? rawFeat.researchDrawer : DEFAULT_FEATURES.researchDrawer,
+    createSkillDrawer: typeof rawFeat.createSkillDrawer === "boolean" ? rawFeat.createSkillDrawer : DEFAULT_FEATURES.createSkillDrawer,
+    sweepDone: typeof rawFeat.sweepDone === "boolean" ? rawFeat.sweepDone : DEFAULT_FEATURES.sweepDone,
+    liveAgents: typeof rawFeat.liveAgents === "boolean" ? rawFeat.liveAgents : DEFAULT_FEATURES.liveAgents,
+  };
+  const rawViews = raw.views && typeof raw.views === "object" ? raw.views : {};
+  const hidden = Array.isArray(rawViews.hidden)
+    ? Array.from(
+        new Set(
+          rawViews.hidden
+            .filter((v): v is string => typeof v === "string" && v.trim().length > 0)
+            .map((v) => v.trim()),
+        ),
+      )
+    : [...DEFAULT_VIEWS.hidden];
+  const hideEmptySecondary =
+    typeof rawViews.hideEmptySecondary === "boolean"
+      ? rawViews.hideEmptySecondary
+      : DEFAULT_VIEWS.hideEmptySecondary;
+  const defaultSort: ListDefaultSort =
+    rawViews.defaultSort === "pending" ||
+    rawViews.defaultSort === "priority" ||
+    rawViews.defaultSort === "newest" ||
+    rawViews.defaultSort === "oldest"
+      ? rawViews.defaultSort
+      : DEFAULT_VIEWS.defaultSort;
+  const views: MaistroViewsConfig = { hidden, hideEmptySecondary, defaultSort };
+  return { userName, extraSkillDirs, port, standaloneQA, openBehavior, features, views };
 }
 
 export function saveConfig(patch: MaistroConfig): ResolvedMaistroConfig {
   const { config: existing } = readRawConfig();
-  const merged: MaistroConfig = { ...existing, ...patch };
-  mkdirSync(dirname(CONFIG_PATH), { recursive: true });
-  writeFileSync(CONFIG_PATH, `${JSON.stringify(merged, null, 2)}\n`, "utf8");
+  const merged: MaistroConfig = {
+    ...existing,
+    ...patch,
+    ...(patch.features
+      ? { features: { ...(existing.features ?? {}), ...patch.features } }
+      : {}),
+    ...(patch.views
+      ? { views: { ...(existing.views ?? {}), ...patch.views } }
+      : {}),
+  };
+  const path = getConfigPath();
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, `${JSON.stringify(merged, null, 2)}\n`, "utf8");
   return loadConfig();
 }
 

@@ -335,6 +335,7 @@ final class MaistroAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
         decisionsItem.representedObject = "/decisions"
 
         menu.addItem(.separator())
+        menu.addItem(withTitle: "Settings…", action: #selector(openSettings(_:)), keyEquivalent: ",")
         menu.addItem(withTitle: "Reload UI", action: #selector(reloadPage(_:)), keyEquivalent: "r")
         menu.addItem(withTitle: "Open in Default Browser", action: #selector(openInBrowser(_:)), keyEquivalent: "")
         let loginItem = NSMenuItem(
@@ -499,6 +500,7 @@ final class MaistroAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
         config.userContentController.addUserScript(bridgeScript)
         config.userContentController.add(self, name: "maistroTheme")
         config.userContentController.add(self, name: "maistroDrag")
+        config.userContentController.add(self, name: "maistroNative")
         #if canImport(Sparkle)
         // The inbox shows its Check for Updates button only when this handler exists.
         if updaterController != nil {
@@ -570,6 +572,28 @@ final class MaistroAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
             return
         }
         #endif
+
+        if message.name == "maistroNative", message.frameInfo.isMainFrame, let body = message.body as? [String: Any] {
+            let action = body["action"] as? String
+            if action == "setLaunchAtLogin", let enabled = body["enabled"] as? Bool {
+                do {
+                    if enabled {
+                        if SMAppService.mainApp.status != .enabled {
+                            try SMAppService.mainApp.register()
+                        }
+                    } else {
+                        if SMAppService.mainApp.status == .enabled {
+                            try SMAppService.mainApp.unregister()
+                        }
+                    }
+                } catch {
+                    // Best-effort; push actual state back below
+                }
+                refreshLaunchAtLoginMenuState()
+            }
+            pushNativeStateToWebView()
+            return
+        }
 
         if message.name == "maistroDrag" {
             if let body = message.body as? [String: Any], (body["clicks"] as? Int) == 2 {
@@ -953,6 +977,18 @@ final class MaistroAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
         webView.pageZoom = max(webView.pageZoom - 0.1, 0.5)
     }
 
+    private func pushNativeStateToWebView() {
+        let enabled = SMAppService.mainApp.status == .enabled
+        let js = "window.dispatchEvent(new CustomEvent('maistro:native-state', { detail: { launchAtLogin: \(enabled ? "true" : "false") } }));"
+        webView?.evaluateJavaScript(js, completionHandler: nil)
+    }
+
+    @objc private func openSettings(_ sender: Any?) {
+        let target = baseURL.appendingPathComponent("settings")
+        navigate(to: target)
+        showAndFocusWindow()
+    }
+
     @objc private func zoomReset(_ sender: Any?) {
         webView.pageZoom = 1.0
     }
@@ -967,6 +1003,8 @@ final class MaistroAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
         let appMenu = NSMenu()
         appMenu.addItem(withTitle: "About mAIstro", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
         addUpdateMenu(to: appMenu)
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "Settings…", action: #selector(openSettings(_:)), keyEquivalent: ",")
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "Hide mAIstro", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         let hideOthers = appMenu.addItem(withTitle: "Hide Others", action: #selector(NSApplication.hideOtherApplications(_:)), keyEquivalent: "h")

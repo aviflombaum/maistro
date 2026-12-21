@@ -554,6 +554,49 @@ export interface PaletteWsCallbacks {
   onStatus: (status: WsConnectionStatus) => void;
 }
 
+export interface ConfigResponse {
+  ok: boolean;
+  config?: import("../../src/types.ts").UiConfigSnapshot;
+  configPath?: string;
+  file?: { exists: boolean; valid: boolean; error?: string };
+  envOverrides?: { port?: number };
+  terminals?: { ghostty: boolean; rex: boolean; cmux: boolean };
+  requiresRestart?: boolean;
+  error?: string;
+}
+
+export async function fetchConfig(): Promise<ConfigResponse> {
+  try {
+    const res = await fetch("/api/config");
+    return (await res.json()) as ConfigResponse;
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : "Network error" };
+  }
+}
+
+export async function updateConfig(
+  patch: Partial<{
+    userName: string;
+    extraSkillDirs: string[];
+    port: number;
+    standaloneQA: boolean;
+    openBehavior: "ask" | "always" | "manual";
+    features: Partial<import("../../src/types.ts").UiConfigSnapshot["features"]>;
+    views: Partial<import("../../src/types.ts").UiConfigSnapshot["views"]>;
+  }>,
+): Promise<ConfigResponse> {
+  try {
+    const res = await fetch("/api/config", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(patch),
+    });
+    return (await res.json()) as ConfigResponse;
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : "Network error" };
+  }
+}
+
 export class PaletteWsClient {
   private ws: WebSocket | null = null;
   private workspace = "*";
@@ -687,6 +730,8 @@ export class PaletteWsClient {
           const normalized: StateBroadcast = {
             type: "state",
             version: typeof msg.version === "string" ? msg.version : "2.2.0",
+            userName: typeof msg.userName === "string" ? msg.userName : msg.config?.userName,
+            config: msg.config,
             uiBuildHash: msg.uiBuildHash,
             screens: Array.isArray(msg.screens) ? msg.screens : [],
             workspaces: Array.isArray(msg.workspaces) ? msg.workspaces : [],

@@ -427,10 +427,32 @@ export interface NotificationEvent {
   createdAt: number;
 }
 
+export interface UiConfigSnapshot {
+  userName: string;
+  extraSkillDirs: string[];
+  port: number;
+  standaloneQA: boolean;
+  openBehavior: "ask" | "always" | "manual";
+  features: {
+    reviewStage: boolean;
+    aiReviewDrawer: boolean;
+    researchDrawer: boolean;
+    createSkillDrawer: boolean;
+    sweepDone: boolean;
+    liveAgents: boolean;
+  };
+  views: {
+    hidden: string[];
+    hideEmptySecondary: boolean;
+    defaultSort: "pending" | "priority" | "newest" | "oldest";
+  };
+}
+
 export interface StateBroadcast {
   type: "state";
   version: string;
   userName?: string;
+  config?: UiConfigSnapshot;
   uiBuildHash?: string;
   screens: ScreenRecord[];
   workspaces: WorkspaceSummary[];

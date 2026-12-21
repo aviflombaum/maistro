@@ -1,4 +1,4 @@
-import { Archive, BookCheck, Hash, Inbox, Layers, Zap } from "lucide-react";
+import { Archive, BookCheck, CornerUpRight, Hash, Inbox, Layers, Settings, Zap } from "lucide-react";
 import { useMemo } from "react";
 import type { ScreenRecord, WorkspaceSummary } from "../../src/types.ts";
 import { formatRelativeTime, getScreenTitle, STATUS_META } from "../lib/helpers.ts";
@@ -118,6 +118,14 @@ export function CommandPalette({
           <CommandItem value="view archived" onSelect={() => go("/archived")}>
             <Archive className="size-3.5 text-muted-foreground" />
             <span>Archived</span>
+          </CommandItem>
+          <CommandItem value="view backlog deferred" onSelect={() => go("/deferred")}>
+            <CornerUpRight className="size-3.5 text-muted-foreground" />
+            <span>Backlog (Deferred)</span>
+          </CommandItem>
+          <CommandItem value="settings preferences config views features" onSelect={() => go("/settings")}>
+            <Settings className="size-3.5 text-muted-foreground" />
+            <span>Settings</span>
           </CommandItem>
         </CommandGroup>
 

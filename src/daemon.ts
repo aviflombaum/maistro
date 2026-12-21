@@ -4,7 +4,16 @@ import { lstat, readdir, readFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import type { ServerWebSocket } from "bun";
-import { getDefaultPort, getSocketPath, getStateDir, loadConfig } from "./config.ts";
+import {
+  getConfigPath,
+  getDefaultPort,
+  getSocketPath,
+  getStateDir,
+  inspectConfigFile,
+  loadConfig,
+  saveConfig,
+  type MaistroConfig,
+} from "./config.ts";
 import { buildOpenUiArgs, resolveNotificationOpenUrl } from "./open-ui.ts";
 import { PaletteStore } from "./store.ts";
 import {
@@ -935,10 +944,15 @@ function formatExecutePrompt(screen: ScreenRecord, response: ScreenResponse): st
   }
 
   const itemArgs = selected.length > 0 ? ` ${selected.join(" ")}` : "";
+  const useReviewStage = loadConfig().features.reviewStage;
   lines.push("");
   lines.push("When finished, update the stage in mAIstro (attach any created/updated docs or deliverables via --artifact <absPath>):");
-  lines.push(`- Ready for review (default for code/plan changes): maistro review ${screen.id}${itemArgs} --note "<brief summary>" [--artifact <absPath>]`);
-  lines.push(`- Fully done (no review needed): maistro done ${screen.id}${itemArgs} --note "<brief summary>" [--artifact <absPath>]`);
+  if (useReviewStage) {
+    lines.push(`- Ready for review (default for code/plan changes): maistro review ${screen.id}${itemArgs} --note "<brief summary>" [--artifact <absPath>]`);
+    lines.push(`- Fully done (no review needed): maistro done ${screen.id}${itemArgs} --note "<brief summary>" [--artifact <absPath>]`);
+  } else {
+    lines.push(`- Mark done: maistro done ${screen.id}${itemArgs} --note "<brief summary>" [--artifact <absPath>]`);
+  }
   if (selected.length > 0) {
     lines.push(`- Failed/blocked: maistro item-state ${screen.id} ${selected[0]} failed --note "<reason>"`);
   }
@@ -1115,10 +1129,12 @@ function buildStatePayload(
   focusWorkspace?: string,
   chimeMode?: "ask" | "show",
 ): StateBroadcast {
+  const cfg = loadConfig();
   const payload: StateBroadcast = {
     type: "state",
     version: PALETTE_VERSION,
-    userName: loadConfig().userName,
+    userName: cfg.userName,
+    config: cfg,
     uiBuildHash: currentUiBuildHash,
     screens: store.listInboxScreens().map(attachWaiterStatus),
     workspaces: store.listWorkspaces(false),
@@ -1280,6 +1296,99 @@ async function handleFetch(
           ...counts,
           persisted: store.persisted,
           sqlite: store.sqliteDiagnostics(),
+        });
+      }
+
+      if (req.method === "GET" && pathname === "/api/config") {
+        const config = loadConfig();
+        const file = inspectConfigFile();
+        return Response.json({
+          ok: true,
+          config,
+          configPath: getConfigPath(),
+          file,
+          envOverrides: {
+            ...(process.env.MAISTRO_PORT ? { port: Number(process.env.MAISTRO_PORT) } : {}),
+          },
+          terminals: {
+            ghostty: isTerminalProviderAvailable("ghostty"),
+            rex: isTerminalProviderAvailable("rex"),
+            cmux: isTerminalProviderAvailable("cmux"),
+          },
+        });
+      }
+
+      if (req.method === "PATCH" && pathname === "/api/config") {
+        let body: Record<string, unknown>;
+        try {
+          body = (await req.json()) as Record<string, unknown>;
+        } catch {
+          return Response.json({ ok: false, error: "Invalid JSON body" }, { status: 400 });
+        }
+        const patch: MaistroConfig = {};
+        if (typeof body.userName === "string") {
+          patch.userName = body.userName.trim();
+        }
+        if (Array.isArray(body.extraSkillDirs)) {
+          patch.extraSkillDirs = body.extraSkillDirs
+            .filter((d): d is string => typeof d === "string" && d.trim().length > 0)
+            .map((d) => d.trim());
+        }
+        if (typeof body.port === "number" && Number.isInteger(body.port) && body.port > 0 && body.port <= 65535) {
+          patch.port = Math.trunc(body.port);
+        }
+        if (typeof body.standaloneQA === "boolean") {
+          patch.standaloneQA = body.standaloneQA;
+        }
+        if (body.openBehavior === "ask" || body.openBehavior === "always" || body.openBehavior === "manual") {
+          patch.openBehavior = body.openBehavior;
+        }
+        if (body.features && typeof body.features === "object" && !Array.isArray(body.features)) {
+          const rf = body.features as Record<string, unknown>;
+          const feat: MaistroConfig["features"] = {};
+          for (const key of [
+            "reviewStage",
+            "aiReviewDrawer",
+            "researchDrawer",
+            "createSkillDrawer",
+            "sweepDone",
+            "liveAgents",
+          ] as const) {
+            if (typeof rf[key] === "boolean") feat[key] = rf[key];
+          }
+          patch.features = feat;
+        }
+        if (body.views && typeof body.views === "object" && !Array.isArray(body.views)) {
+          const rv = body.views as Record<string, unknown>;
+          const views: MaistroConfig["views"] = {};
+          if (Array.isArray(rv.hidden)) {
+            views.hidden = rv.hidden
+              .filter((v): v is string => typeof v === "string" && v.trim().length > 0)
+              .map((v) => v.trim());
+          }
+          if (typeof rv.hideEmptySecondary === "boolean") {
+            views.hideEmptySecondary = rv.hideEmptySecondary;
+          }
+          if (
+            rv.defaultSort === "pending" ||
+            rv.defaultSort === "priority" ||
+            rv.defaultSort === "newest" ||
+            rv.defaultSort === "oldest"
+          ) {
+            views.defaultSort = rv.defaultSort;
+          }
+          patch.views = views;
+        }
+        const updated = saveConfig(patch);
+        if (patch.extraSkillDirs) {
+          cachedSkillsIndex = null;
+        }
+        broadcastState();
+        return Response.json({
+          ok: true,
+          config: updated,
+          configPath: getConfigPath(),
+          requiresRestart: typeof patch.port === "number" && patch.port !== (server?.port ?? DEFAULT_PORT),
         });
       }
 
