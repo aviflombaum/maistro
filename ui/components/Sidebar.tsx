@@ -137,6 +137,7 @@ export function Sidebar({
   staleCount,
   archivedCount,
   version,
+  config,
   theme,
   soundEnabled,
   wsStatus,
@@ -175,6 +176,22 @@ export function Sidebar({
       : wsStatus === "connecting"
         ? "bg-amber-400 animate-pulse"
         : "bg-rose-500";
+
+  const hiddenViews = new Set(config?.views.hidden ?? []);
+  const hideEmptySecondary = config?.views.hideEmptySecondary ?? true;
+  const reviewStageEnabled = config?.features.reviewStage ?? true;
+  const sweepDoneEnabled = config?.features.sweepDone ?? true;
+  const liveAgentsEnabled = config?.features.liveAgents ?? true;
+
+  const SECONDARY_VIEWS = new Set(["starred", "queued", "review", "waiting", "filed", "stale"]);
+  const showView = (key: string, count: number): boolean => {
+    if (key === "inbox") return true;
+    if (key === "review" && !reviewStageEnabled) return false;
+    if (activeView === key) return true;
+    if (hiddenViews.has(key)) return false;
+    if (hideEmptySecondary && SECONDARY_VIEWS.has(key) && count === 0) return false;
+    return true;
+  };
 
   if (collapsed) {
     return (
@@ -548,168 +565,190 @@ export function Sidebar({
           {sectionsOpen.views && (
             <>
               <NavRow
-            href="/inbox"
-            active={activeView === "inbox" && !activeTag}
-            icon={<Inbox className="size-3.5" />}
-            label="Inbox"
-            onClick={handleLink("/inbox")}
-            trailing={
-              totalPendingCount > 0 ? (
-                <Badge className="bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30 px-1.5 py-0 text-[10px]">
-                  <Zap className="size-2.5 fill-current" />
-                  {totalPendingCount}
-                </Badge>
-              ) : null
-            }
-          />
-          <NavRow
-            href="/starred"
-            active={activeView === "starred"}
-            icon={<Star className={cn("size-3.5", starredCount > 0 && "fill-amber-400 text-amber-400")} />}
-            label="Starred"
-            onClick={handleLink("/starred")}
-            trailing={
-              starredCount > 0 ? (
-                <span className="font-mono text-[11px] text-amber-600 dark:text-amber-400">
-                  {starredCount}
-                </span>
-              ) : null
-            }
-          />
-          <NavRow
-            href="/in-progress"
-            active={activeView === "in-progress"}
-            icon={<Activity className="size-3.5" />}
-            label="In Progress"
-            onClick={handleLink("/in-progress")}
-            trailing={
-              inProgressCount > 0 ? (
-                <Badge className="bg-indigo-500/15 text-indigo-600 dark:text-indigo-300 border-indigo-500/30 px-1.5 py-0 text-[10px]">
-                  <span className="size-1.5 rounded-full bg-indigo-500 animate-pulse" />
-                  {inProgressCount}
-                </Badge>
-              ) : null
-            }
-          />
-          <NavRow
-            href="/queued"
-            active={activeView === "queued"}
-            icon={<Clock className="size-3.5" />}
-            label="Queued"
-            onClick={handleLink("/queued")}
-            trailing={
-              queuedCount > 0 ? (
-                <Badge className="bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30 px-1.5 py-0 text-[10px]">
-                  {queuedCount}
-                </Badge>
-              ) : null
-            }
-          />
-          <NavRow
-            href="/review"
-            active={activeView === "review"}
-            icon={<Eye className="size-3.5" />}
-            label="To Review"
-            onClick={handleLink("/review")}
-            trailing={
-              toReviewCount > 0 ? (
-                <Badge className="bg-purple-500/15 text-purple-700 dark:text-purple-300 border-purple-500/30 px-1.5 py-0 text-[10px]">
-                  {toReviewCount}
-                </Badge>
-              ) : null
-            }
-          />
-          <NavRow
-            href="/waiting"
-            active={activeView === "waiting"}
-            icon={<Hourglass className="size-3.5" />}
-            label="Waiting"
-            onClick={handleLink("/waiting")}
-            trailing={
-              waitingCount > 0 ? (
-                <Badge className="bg-orange-500/15 text-orange-700 dark:text-orange-300 border-orange-500/30 px-1.5 py-0 text-[10px]">
-                  {waitingCount}
-                </Badge>
-              ) : null
-            }
-          />
-          <NavRow
-            href="/filed"
-            active={activeView === "filed"}
-            icon={<FolderCheck className="size-3.5" />}
-            label="Filed"
-            onClick={handleLink("/filed")}
-            trailing={
-              filedCount > 0 ? (
-                <span className="font-mono text-[11px] text-teal-600 dark:text-teal-400">
-                  {filedCount}
-                </span>
-              ) : null
-            }
-          />
-          <NavRow
-            href="/deferred"
-            active={activeView === "deferred"}
-            icon={<CornerUpRight className="size-3.5" />}
-            label="Deferred"
-            onClick={handleLink("/deferred")}
-            trailing={
-              deferredCount > 0 ? (
-                <span className="font-mono text-[11px] text-indigo-600 dark:text-indigo-400">
-                  {deferredCount}
-                </span>
-              ) : null
-            }
-          />
-          <NavRow
-            href="/finished"
-            active={activeView === "finished"}
-            icon={<CheckCircle2 className="size-3.5" />}
-            label="Finished"
-            onClick={handleLink("/finished")}
-            trailing={
-              finishedCount > 0 ? (
-                <span className="font-mono text-[11px] text-muted-foreground">{finishedCount}</span>
-              ) : null
-            }
-          />
-          <NavRow
-            href="/decisions"
-            active={activeView === "decisions"}
-            icon={<BookCheck className="size-3.5" />}
-            label="Decisions"
-            onClick={handleLink("/decisions")}
-          />
-          <NavRow
-            href="/stale"
-            active={activeView === "stale"}
-            icon={<Layers className="size-3.5" />}
-            label="Stale / Superseded"
-            onClick={handleLink("/stale")}
-            trailing={
-              staleCount > 0 ? (
-                <span className="font-mono text-[11px] text-muted-foreground">{staleCount}</span>
-              ) : null
-            }
-          />
-          <NavRow
-            href="/archived"
-            active={activeView === "archived"}
-            icon={<Archive className="size-3.5" />}
-            label="Archived"
-            onClick={handleLink("/archived")}
-              trailing={
-                archivedCount > 0 ? (
-                  <span className="font-mono text-[11px] text-muted-foreground">{archivedCount}</span>
-                ) : null
-              }
-            />
+                href="/inbox"
+                active={activeView === "inbox" && !activeTag}
+                icon={<Inbox className="size-3.5" />}
+                label="Inbox"
+                onClick={handleLink("/inbox")}
+                trailing={
+                  totalPendingCount > 0 ? (
+                    <Badge className="bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30 px-1.5 py-0 text-[10px]">
+                      <Zap className="size-2.5 fill-current" />
+                      {totalPendingCount}
+                    </Badge>
+                  ) : null
+                }
+              />
+              {showView("starred", starredCount) && (
+                <NavRow
+                  href="/starred"
+                  active={activeView === "starred"}
+                  icon={<Star className={cn("size-3.5", starredCount > 0 && "fill-amber-400 text-amber-400")} />}
+                  label="Starred"
+                  onClick={handleLink("/starred")}
+                  trailing={
+                    starredCount > 0 ? (
+                      <span className="font-mono text-[11px] text-amber-600 dark:text-amber-400">
+                        {starredCount}
+                      </span>
+                    ) : null
+                  }
+                />
+              )}
+              {showView("in-progress", inProgressCount) && (
+                <NavRow
+                  href="/in-progress"
+                  active={activeView === "in-progress"}
+                  icon={<Activity className="size-3.5" />}
+                  label="In Progress"
+                  onClick={handleLink("/in-progress")}
+                  trailing={
+                    inProgressCount > 0 ? (
+                      <Badge className="bg-indigo-500/15 text-indigo-600 dark:text-indigo-300 border-indigo-500/30 px-1.5 py-0 text-[10px]">
+                        <span className="size-1.5 rounded-full bg-indigo-500 animate-pulse" />
+                        {inProgressCount}
+                      </Badge>
+                    ) : null
+                  }
+                />
+              )}
+              {showView("queued", queuedCount) && (
+                <NavRow
+                  href="/queued"
+                  active={activeView === "queued"}
+                  icon={<Clock className="size-3.5" />}
+                  label="Queued"
+                  onClick={handleLink("/queued")}
+                  trailing={
+                    queuedCount > 0 ? (
+                      <Badge className="bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30 px-1.5 py-0 text-[10px]">
+                        {queuedCount}
+                      </Badge>
+                    ) : null
+                  }
+                />
+              )}
+              {showView("review", toReviewCount) && (
+                <NavRow
+                  href="/review"
+                  active={activeView === "review"}
+                  icon={<Eye className="size-3.5" />}
+                  label="To Review"
+                  onClick={handleLink("/review")}
+                  trailing={
+                    toReviewCount > 0 ? (
+                      <Badge className="bg-purple-500/15 text-purple-700 dark:text-purple-300 border-purple-500/30 px-1.5 py-0 text-[10px]">
+                        {toReviewCount}
+                      </Badge>
+                    ) : null
+                  }
+                />
+              )}
+              {showView("waiting", waitingCount) && (
+                <NavRow
+                  href="/waiting"
+                  active={activeView === "waiting"}
+                  icon={<Hourglass className="size-3.5" />}
+                  label="Waiting"
+                  onClick={handleLink("/waiting")}
+                  trailing={
+                    waitingCount > 0 ? (
+                      <Badge className="bg-orange-500/15 text-orange-700 dark:text-orange-300 border-orange-500/30 px-1.5 py-0 text-[10px]">
+                        {waitingCount}
+                      </Badge>
+                    ) : null
+                  }
+                />
+              )}
+              {showView("filed", filedCount) && (
+                <NavRow
+                  href="/filed"
+                  active={activeView === "filed"}
+                  icon={<FolderCheck className="size-3.5" />}
+                  label="Filed"
+                  onClick={handleLink("/filed")}
+                  trailing={
+                    filedCount > 0 ? (
+                      <span className="font-mono text-[11px] text-teal-600 dark:text-teal-400">
+                        {filedCount}
+                      </span>
+                    ) : null
+                  }
+                />
+              )}
+              {showView("deferred", deferredCount) && (
+                <NavRow
+                  href="/deferred"
+                  active={activeView === "deferred"}
+                  icon={<CornerUpRight className="size-3.5" />}
+                  label="Backlog"
+                  onClick={handleLink("/deferred")}
+                  trailing={
+                    deferredCount > 0 ? (
+                      <span className="font-mono text-[11px] text-indigo-600 dark:text-indigo-400">
+                        {deferredCount}
+                      </span>
+                    ) : null
+                  }
+                />
+              )}
+              {showView("finished", finishedCount) && (
+                <NavRow
+                  href="/finished"
+                  active={activeView === "finished"}
+                  icon={<CheckCircle2 className="size-3.5" />}
+                  label="Finished"
+                  onClick={handleLink("/finished")}
+                  trailing={
+                    finishedCount > 0 ? (
+                      <span className="font-mono text-[11px] text-muted-foreground">{finishedCount}</span>
+                    ) : null
+                  }
+                />
+              )}
+              {showView("decisions", 1) && (
+                <NavRow
+                  href="/decisions"
+                  active={activeView === "decisions"}
+                  icon={<BookCheck className="size-3.5" />}
+                  label="Decisions"
+                  onClick={handleLink("/decisions")}
+                />
+              )}
+              {showView("stale", staleCount) && (
+                <NavRow
+                  href="/stale"
+                  active={activeView === "stale"}
+                  icon={<Layers className="size-3.5" />}
+                  label="Stale / Superseded"
+                  onClick={handleLink("/stale")}
+                  trailing={
+                    staleCount > 0 ? (
+                      <span className="font-mono text-[11px] text-muted-foreground">{staleCount}</span>
+                    ) : null
+                  }
+                />
+              )}
+              {showView("archived", archivedCount) && (
+                <NavRow
+                  href="/archived"
+                  active={activeView === "archived"}
+                  icon={<Archive className="size-3.5" />}
+                  label="Archived"
+                  onClick={handleLink("/archived")}
+                  trailing={
+                    archivedCount > 0 ? (
+                      <span className="font-mono text-[11px] text-muted-foreground">{archivedCount}</span>
+                    ) : null
+                  }
+                />
+              )}
             </>
           )}
         </div>
 
         {/* Live cmux Agents */}
-        {liveAgents.length > 0 && (
+        {liveAgentsEnabled && liveAgents.length > 0 && (
           <div className="space-y-0.5">
             <SidebarSectionHeader
               label="Live Agents"
@@ -901,16 +940,18 @@ export function Sidebar({
       </nav>
 
       {/* Sweep Done quick action bar above footer */}
-      <div className="shrink-0 border-t border-border/70 px-2.5 py-2">
-        <button
-          type="button"
-          onClick={onOpenSweepDone}
-          className="flex w-full items-center justify-center gap-1.5 rounded-md border border-border/80 bg-background/80 px-2.5 py-1.5 text-xs font-medium text-foreground/90 transition-colors hover:border-emerald-500/40 hover:bg-emerald-500/10 hover:text-emerald-700 dark:hover:text-emerald-300 cursor-pointer"
-        >
-          <CheckCheck className="size-3.5 text-emerald-600 dark:text-emerald-400" />
-          <span>Sweep Done</span>
-        </button>
-      </div>
+      {sweepDoneEnabled && (
+        <div className="shrink-0 border-t border-border/70 px-2.5 py-2">
+          <button
+            type="button"
+            onClick={onOpenSweepDone}
+            className="flex w-full items-center justify-center gap-1.5 rounded-md border border-border/80 bg-background/80 px-2.5 py-1.5 text-xs font-medium text-foreground/90 transition-colors hover:border-emerald-500/40 hover:bg-emerald-500/10 hover:text-emerald-700 dark:hover:text-emerald-300 cursor-pointer"
+          >
+            <CheckCheck className="size-3.5 text-emerald-600 dark:text-emerald-400" />
+            <span>Sweep Done</span>
+          </button>
+        </div>
+      )}
 
       {/* Footer controls */}
       <div className="flex h-11 shrink-0 items-center justify-between border-t border-border px-2.5">

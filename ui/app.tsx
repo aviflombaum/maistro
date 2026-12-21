@@ -13,9 +13,9 @@ import type {
   WorkspaceSummary,
 } from "../src/types.ts";
 import { withReply } from "../src/replies.ts";
+import { BacklogView } from "./components/BacklogView.tsx";
 import { CommandPalette } from "./components/CommandPalette.tsx";
 import { DecisionsView } from "./components/DecisionsView.tsx";
-import { DeferredView } from "./components/DeferredView.tsx";
 import { ScreenList } from "./components/ScreenList.tsx";
 import { ScreenView } from "./components/ScreenView.tsx";
 import { SettingsView } from "./components/SettingsView.tsx";
@@ -767,8 +767,14 @@ function App() {
               if (next.userName) setUserName(next.userName);
             }}
           />
-        ) : route.kind === "deferred" && route.tab === "files" ? (
-          <DeferredView onNavigate={navigate} />
+        ) : route.kind === "deferred" ? (
+          <BacklogView
+            screens={screens}
+            workspaces={workspaces}
+            initialTab={route.tab === "files" ? "files" : "screens"}
+            onUpdateScreen={handleUpdateScreen}
+            onNavigate={navigate}
+          />
         ) : (
           <div className="relative flex min-w-0 flex-1 overflow-hidden">
             {/* Pane 2: Middle Triage List */}
@@ -782,8 +788,7 @@ function App() {
               isFinishedView={
                 route.kind === "finished" ||
                 route.kind === "waiting" ||
-                route.kind === "filed" ||
-                route.kind === "deferred"
+                route.kind === "filed"
               }
               screens={listScreens}
               workingAgentsByScreen={liveWorkingAgentsByScreen}
@@ -795,6 +800,8 @@ function App() {
               onClearTag={() => setActiveTag(null)}
               onSelectScreen={handleSelectScreen}
               onBulkUpdate={handleBulkUpdate}
+              defaultSort={uiConfig.views.defaultSort}
+              showReviewAction={uiConfig.features.reviewStage}
               className={cn(
                 "lg:flex",
                 mobileListOpen

@@ -1445,16 +1445,20 @@ export class PaletteStore {
       const blocks = Array.isArray(existing.spec.blocks) ? (existing.spec.blocks as PaletteBlock[]) : [];
       const { tracked } = classifyBlocks(blocks, nextActionableOverrides);
       if (tracked.length > 0) {
+        const allDeferred = tracked.every((b) => nextItemStates[b.id]?.state === "deferred");
         const allDoneOrDeferred = tracked.every((b) => {
           const st = nextItemStates[b.id]?.state;
           return st === "done" || st === "deferred";
         });
+        const hadReviewBefore = tracked.some((b) => existing.itemStates?.[b.id]?.state === "review");
         const hasReview = tracked.some((b) => nextItemStates[b.id]?.state === "review");
         const allResolvedOrReview = tracked.every((b) => {
           const st = nextItemStates[b.id]?.state;
           return st === "review" || st === "done" || st === "deferred";
         });
-        if (allDoneOrDeferred && nextStatus !== "superseded" && nextStatus !== "dismissed") {
+        if (allDeferred && nextStatus !== "superseded" && nextStatus !== "dismissed") {
+          nextStatus = "deferred";
+        } else if (allDoneOrDeferred && nextStatus !== "superseded" && nextStatus !== "dismissed") {
           nextStatus = "done";
         } else if (
           hasReview &&
@@ -1465,7 +1469,7 @@ export class PaletteStore {
           nextStatus = "review";
         } else if (nextStatus === "done" && !allDoneOrDeferred) {
           nextStatus = hasReview ? "review" : existing.mode === "show" ? "shown" : "answered";
-        } else if (nextStatus === "review" && !hasReview) {
+        } else if (nextStatus === "review" && !hasReview && hadReviewBefore) {
           nextStatus = existing.mode === "show" ? "shown" : "answered";
         }
       }

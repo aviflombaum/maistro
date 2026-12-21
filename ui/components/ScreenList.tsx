@@ -4,6 +4,7 @@ import {
   ArrowUpDown,
   Ban,
   Check,
+  CheckCircle2,
   CheckSquare,
   CornerUpRight,
   Eye,
@@ -105,6 +106,8 @@ interface ScreenListProps {
   onClearTag: () => void;
   onSelectScreen: (screen: ScreenRecord) => void;
   onBulkUpdate: (ids: string[], patch: ScreenUpdatePatch) => void;
+  defaultSort?: ListSortKey;
+  showReviewAction?: boolean;
   className?: string;
 }
 
@@ -126,13 +129,20 @@ export function ScreenList({
   onClearTag,
   onSelectScreen,
   onBulkUpdate,
+  defaultSort = "pending",
+  showReviewAction = true,
   className,
 }: ScreenListProps) {
   const [filterTab, setFilterTab] = useState<ListFilterTab>("active");
-  const [sortBy, setSortBy] = useState<ListSortKey>("pending");
+  const [sortBy, setSortBy] = useState<ListSortKey>(defaultSort);
   const [projectFilter, setProjectFilter] = useState<string>("all");
+  const [priorityFilter, setPriorityFilter] = useState<string>("all");
   const [tagFilter, setTagFilter] = useState<string>("all");
   const [sessionFilter, setSessionFilter] = useState<string>("all");
+
+  useEffect(() => {
+    setSortBy(defaultSort);
+  }, [defaultSort]);
   const [search, setSearch] = useState("");
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const [bulkTagOpen, setBulkTagOpen] = useState(false);
@@ -167,6 +177,7 @@ export function ScreenList({
 
   const activeFilterCount =
     (isGlobalView && projectFilter !== "all" ? 1 : 0) +
+    (priorityFilter !== "all" ? 1 : 0) +
     (tagFilter !== "all" ? 1 : 0) +
     (sessionFilter !== "all" ? 1 : 0);
 
@@ -201,6 +212,10 @@ export function ScreenList({
           }
         }
         if (isGlobalView && projectFilter !== "all" && s.workspace !== projectFilter) return false;
+        if (priorityFilter !== "all") {
+          const eff = getEffectiveScreenPriority(s)?.priority ?? "none";
+          if (eff !== priorityFilter) return false;
+        }
         const effectiveTag = activeTag || (tagFilter !== "all" ? tagFilter : null);
         if (effectiveTag && !(s.tags ?? []).includes(effectiveTag)) return false;
         if (sessionFilter !== "all" && getSessionKey(s) !== sessionFilter) return false;
@@ -367,8 +382,8 @@ export function ScreenList({
           </div>
         </div>
 
-        {/* Quick filter tabs (hidden on Stale/Archived views where status is already scoped) */}
-        {!isArchivedView && !isStaleView && (
+        {/* Quick filter tabs (hidden on Finished/Parked/Stale/Archived views where status is already scoped) */}
+        {!isArchivedView && !isStaleView && !isFinishedView && (
           <Tabs
             value={filterTab}
             onValueChange={(v) => setFilterTab(v as ListFilterTab)}
@@ -482,6 +497,29 @@ export function ScreenList({
                   </div>
                 </div>
               )}
+
+              <div className="space-y-1">
+                <div className="px-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                  Priority
+                </div>
+                <div className="flex flex-wrap gap-1">
+                  {(["all", "p0", "p1", "p2", "p3", "none"] as const).map((p) => (
+                    <button
+                      key={p}
+                      type="button"
+                      onClick={() => setPriorityFilter(priorityFilter === p ? "all" : p)}
+                      className={cn(
+                        "rounded-md border px-2 py-0.5 font-mono text-[10.5px] uppercase transition-colors cursor-pointer",
+                        priorityFilter === p
+                          ? "border-primary bg-primary/12 text-foreground font-medium"
+                          : "border-border/70 text-muted-foreground hover:bg-accent",
+                      )}
+                    >
+                      {p === "all" ? "All" : p === "none" ? "None" : p}
+                    </button>
+                  ))}
+                </div>
+              </div>
 
               {availableTags.length > 0 && !activeTag && (
                 <>
@@ -722,16 +760,18 @@ export function ScreenList({
           </div>
 
           <div className="flex flex-wrap items-center gap-1">
-            <Button
-              type="button"
-              variant="outline"
-              size="xs"
-              className="h-6 px-2 text-purple-600 dark:text-purple-400"
-              onClick={() => applyBulk({ status: "review" })}
-            >
-              <Eye className="size-3" />
-              Review
-            </Button>
+            {showReviewAction && (
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                className="h-6 px-2 text-purple-600 dark:text-purple-400"
+                onClick={() => applyBulk({ status: "review" })}
+              >
+                <Eye className="size-3" />
+                Review
+              </Button>
+            )}
 
             <Button
               type="button"
@@ -985,9 +1025,45 @@ export function ScreenList({
                         {getScreenTitle(screen)}
                       </span>
                     </div>
-                    <span className="shrink-0 text-[10px] tabular-nums text-muted-foreground">
+                    <span className="shrink-0 text-[10px] tabular-nums text-muted-foreground group-hover:hidden">
                       {formatRelativeTime(screen.updatedAt || screen.createdAt)}
                     </span>
+                    <div
+                      className="hidden shrink-0 items-center gap-0.5 group-hover:flex"
+                      onClick={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                      }}
+                    >
+                      {screen.status !== "done" && (
+                        <button
+                          type="button"
+                          title="Mark Done"
+                          onClick={() => onBulkUpdate([screen.id], { status: "done" })}
+                          className="rounded p-0.5 text-muted-foreground hover:bg-emerald-500/15 hover:text-emerald-600 dark:hover:text-emerald-300 cursor-pointer"
+                        >
+                          <CheckCircle2 className="size-3.5" />
+                        </button>
+                      )}
+                      {screen.status !== "deferred" && (
+                        <button
+                          type="button"
+                          title="Defer to Backlog"
+                          onClick={() => onBulkUpdate([screen.id], { status: "deferred" })}
+                          className="rounded p-0.5 text-muted-foreground hover:bg-indigo-500/15 hover:text-indigo-600 dark:hover:text-indigo-300 cursor-pointer"
+                        >
+                          <CornerUpRight className="size-3.5" />
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        title={screen.archivedAt ? "Restore from Archive" : "Archive"}
+                        onClick={() => onBulkUpdate([screen.id], { archived: !screen.archivedAt })}
+                        className="rounded p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer"
+                      >
+                        <Archive className="size-3.5" />
+                      </button>
+                    </div>
                   </div>
 
                   {/* Metadata row: priority, workspace, branch, model, tags */}
