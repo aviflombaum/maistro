@@ -858,6 +858,187 @@ export class PaletteStore {
     }
     this.db.run("CREATE INDEX IF NOT EXISTS idx_screens_created ON screens(created_at)");
     this.db.run("CREATE INDEX IF NOT EXISTS idx_screens_updated ON screens(updated_at)");
+
+    this.db.run(`
+      CREATE TABLE IF NOT EXISTS screen_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        screen_id TEXT NOT NULL,
+        item_id TEXT,
+        field TEXT NOT NULL,
+        from_value TEXT,
+        to_value TEXT,
+        actor TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_screen_events_screen ON screen_events(screen_id, created_at DESC);
+    `);
+
+    try {
+      this.db.run(`
+        CREATE VIRTUAL TABLE IF NOT EXISTS screens_fts USING fts5(
+          screen_id UNINDEXED,
+          title,
+          body,
+          notes,
+          tags,
+          prs,
+          artifacts,
+          workspace,
+          branch,
+          tokenize='porter unicode61'
+        );
+      `);
+      this.backfillFtsIfNeeded();
+    } catch {
+      // Gracefully skip FTS5 if SQLite build lacks it
+    }
+  }
+
+  private flattenScreenForFts(screen: ScreenRecord): {
+    title: string;
+    body: string;
+    notes: string;
+    tags: string;
+    prs: string;
+    artifacts: string;
+    workspace: string;
+    branch: string;
+  } {
+    const bodyParts: string[] = [];
+    if (screen.spec.subtitle) bodyParts.push(screen.spec.subtitle);
+    if (screen.spec.banner) bodyParts.push(screen.spec.banner);
+    for (const b of screen.spec.blocks ?? []) {
+      if (b.title) bodyParts.push(b.title);
+      if (b.summary) bodyParts.push(b.summary);
+      if (b.description) bodyParts.push(b.description);
+      if ((b.kind === "card" || b.kind === "task") && b.details) bodyParts.push(b.details);
+      if (b.kind === "choice") {
+        for (const o of b.options) bodyParts.push(o.label, o.hint ?? "");
+      }
+      if (b.kind === "checklist") {
+        for (const it of b.items) bodyParts.push(it.label, it.hint ?? "");
+      }
+    }
+    if (screen.response?.note) bodyParts.push(screen.response.note);
+    for (const c of Object.values(screen.response?.comments ?? {})) {
+      if (c) bodyParts.push(c);
+    }
+    return {
+      title: screen.title || "",
+      body: bodyParts.filter(Boolean).join(" ").slice(0, 16_000),
+      notes: screen.notes || "",
+      tags: (screen.tags ?? []).join(" "),
+      prs: (screen.prs ?? []).map((p) => `${p.title ?? ""} ${p.url} ${p.number ? `#${p.number}` : ""}`).join(" "),
+      artifacts: (screen.artifacts ?? []).map((a) => `${a.title ?? ""} ${a.path}`).join(" "),
+      workspace: screen.workspace || "",
+      branch: screen.branch || "",
+    };
+  }
+
+  private syncScreenFts(screen: ScreenRecord): void {
+    try {
+      const f = this.flattenScreenForFts(screen);
+      this.db.run("DELETE FROM screens_fts WHERE screen_id = ?", [screen.id]);
+      this.db.run(
+        `INSERT INTO screens_fts (screen_id, title, body, notes, tags, prs, artifacts, workspace, branch)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [screen.id, f.title, f.body, f.notes, f.tags, f.prs, f.artifacts, f.workspace, f.branch],
+      );
+    } catch {}
+  }
+
+  private backfillFtsIfNeeded(): void {
+    try {
+      const ftsCount = this.db.query<{ cnt: number }, []>("SELECT COUNT(*) AS cnt FROM screens_fts").get()?.cnt ?? 0;
+      const screenCount = this.db.query<{ cnt: number }, []>("SELECT COUNT(*) AS cnt FROM screens").get()?.cnt ?? 0;
+      if (ftsCount === 0 && screenCount > 0) {
+        const rows = this.db.query<ScreenRow, []>("SELECT * FROM screens").all();
+        const tx = this.db.transaction(() => {
+          for (const row of rows) {
+            this.syncScreenFts(mapScreenRow(row));
+          }
+        });
+        tx();
+      }
+    } catch {}
+  }
+
+  private recordEvent(
+    screenId: string,
+    field: string,
+    fromValue: string | null,
+    toValue: string | null,
+    actor: "user" | "agent" | "daemon",
+    now: number,
+    itemId: string | null = null,
+  ): void {
+    if (fromValue === toValue) return;
+    try {
+      this.db.run(
+        `INSERT INTO screen_events (screen_id, item_id, field, from_value, to_value, actor, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        [screenId, itemId, field, fromValue, toValue, actor, now],
+      );
+    } catch {}
+  }
+
+  searchScreens(
+    query: string,
+    opts?: { workspace?: string; limit?: number; includeArchived?: boolean },
+  ): ScreenRecord[] {
+    const q = query.trim();
+    if (!q) return [];
+    const limit = Math.min(Math.max(opts?.limit ?? 25, 1), 100);
+    const includeArchived = opts?.includeArchived !== false;
+    const ws = opts?.workspace ? slugifyWorkspace(opts.workspace) : null;
+
+    // Build safe FTS5 token prefix query: "foo bar" -> "foo"* "bar"*
+    const tokens = q
+      .split(/\s+/)
+      .map((t) => t.replace(/["'()*^:]/g, "").trim())
+      .filter((t) => t.length > 0);
+
+    if (tokens.length > 0) {
+      const ftsExpr = tokens.map((t) => `"${t}"*`).join(" ");
+      try {
+        const params: Array<string | number> = [ftsExpr];
+        let sql = `
+          SELECT s.* FROM screens_fts f
+          JOIN screens s ON s.id = f.screen_id
+          WHERE screens_fts MATCH ?
+        `;
+        if (ws) {
+          sql += ` AND s.workspace = ?`;
+          params.push(ws);
+        }
+        if (!includeArchived) {
+          sql += ` AND s.archived_at IS NULL`;
+        }
+        sql += ` ORDER BY bm25(screens_fts, 10.0, 2.0, 4.0, 3.0, 3.0, 2.0, 2.0, 2.0), s.updated_at DESC LIMIT ?`;
+        params.push(limit);
+        const rows = this.db.query<ScreenRow, Array<string | number>>(sql).all(...params);
+        if (rows.length > 0) return rows.map(mapScreenRow);
+      } catch {
+        // Fall through to LIKE fallback
+      }
+    }
+
+    const like = `%${q.toLowerCase()}%`;
+    const params: Array<string | number> = [like, like, like, like];
+    let sql = `
+      SELECT * FROM screens
+      WHERE (LOWER(title) LIKE ? OR LOWER(notes) LIKE ? OR LOWER(workspace) LIKE ? OR LOWER(spec_json) LIKE ?)
+    `;
+    if (ws) {
+      sql += ` AND workspace = ?`;
+      params.push(ws);
+    }
+    if (!includeArchived) {
+      sql += ` AND archived_at IS NULL`;
+    }
+    sql += ` ORDER BY updated_at DESC LIMIT ?`;
+    params.push(limit);
+    return this.db.query<ScreenRow, Array<string | number>>(sql).all(...params).map(mapScreenRow);
   }
 
   private maybeMigrateLegacyState(): void {
@@ -1121,6 +1302,8 @@ export class PaletteStore {
     if (branch) record.branch = branch;
     if (tag) record.tag = tag;
     if (provenance) record.provenance = provenance;
+    this.syncScreenFts(record);
+    this.recordEvent(id, "status", null, status, "agent", now);
     return record;
   }
 
@@ -1591,7 +1774,19 @@ export class PaletteStore {
       }
     }
 
-    return this.getScreen(id);
+    if (nextStatus !== existing.status) {
+      this.recordEvent(id, "status", existing.status, nextStatus, "user", now);
+    }
+    if ((nextPriority ?? null) !== (existing.priority ?? null)) {
+      this.recordEvent(id, "priority", existing.priority ?? null, nextPriority ?? null, "user", now);
+    }
+    if (Boolean(nextArchivedAt) !== Boolean(existing.archivedAt)) {
+      this.recordEvent(id, "archived", existing.archivedAt ? "true" : "false", nextArchivedAt ? "true" : "false", "user", now);
+    }
+
+    const updated = this.getScreen(id);
+    if (updated) this.syncScreenFts(updated);
+    return updated;
   }
 
   updateScreen(id: string, patch: ScreenUpdatePatch): ScreenRecord | null {

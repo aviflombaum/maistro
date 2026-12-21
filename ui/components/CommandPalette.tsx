@@ -1,5 +1,5 @@
-import { Archive, BookCheck, CornerUpRight, Hash, Inbox, Layers, Settings, Zap } from "lucide-react";
-import { useMemo } from "react";
+import { Archive, BookCheck, CornerUpRight, Hash, Inbox, Layers, Search, Settings, Zap } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
 import type { ScreenRecord, WorkspaceSummary } from "../../src/types.ts";
 import { formatRelativeTime, getScreenTitle, STATUS_META } from "../lib/helpers.ts";
 import { cn } from "../lib/utils.ts";
@@ -28,6 +28,36 @@ export function CommandPalette({
   screens,
   onNavigate,
 }: CommandPaletteProps) {
+  const [query, setQuery] = useState("");
+  const [ftsResults, setFtsResults] = useState<ScreenRecord[]>([]);
+
+  useEffect(() => {
+    if (!open) {
+      setQuery("");
+      setFtsResults([]);
+      return;
+    }
+    const q = query.trim();
+    if (q.length < 2) {
+      setFtsResults([]);
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      try {
+        const res = await fetch(`/api/search?q=${encodeURIComponent(q)}&limit=12`);
+        const data = (await res.json()) as { ok?: boolean; screens?: ScreenRecord[] };
+        if (!cancelled && data.ok && Array.isArray(data.screens)) {
+          setFtsResults(data.screens);
+        }
+      } catch {}
+    }, 150);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [open, query]);
+
   const pendingScreens = useMemo(
     () =>
       screens
@@ -52,9 +82,38 @@ export function CommandPalette({
 
   return (
     <CommandDialog open={open} onOpenChange={onOpenChange}>
-      <CommandInput placeholder="Jump to workspace, pending ask, or screen…" />
+      <CommandInput
+        value={query}
+        onValueChange={setQuery}
+        placeholder="Search all tickets, notes, PRs, or jump to a view…"
+      />
       <CommandList>
         <CommandEmpty>No matching workspaces or screens.</CommandEmpty>
+
+        {query.trim().length >= 2 && ftsResults.length > 0 && (
+          <>
+            <CommandGroup heading="Full-Text Matches">
+              {ftsResults.map((s) => (
+                <CommandItem
+                  key={`fts-${s.id}`}
+                  value={`${query} ${getScreenTitle(s)} ${s.workspace} ${s.id}`}
+                  onSelect={() =>
+                    go(`/w/${encodeURIComponent(s.workspace)}/${encodeURIComponent(s.id)}`)
+                  }
+                >
+                  <Search className="size-3.5 shrink-0 text-primary" />
+                  <span className="truncate font-medium">{getScreenTitle(s)}</span>
+                  <span className="ml-auto flex shrink-0 items-center gap-2 text-[11px] text-muted-foreground">
+                    <span className="font-mono">#{s.workspace}</span>
+                    {s.archivedAt && <span className="text-[10px] opacity-70">archived</span>}
+                    <span>{formatRelativeTime(s.updatedAt || s.createdAt)}</span>
+                  </span>
+                </CommandItem>
+              ))}
+            </CommandGroup>
+            <CommandSeparator />
+          </>
+        )}
 
         {pendingScreens.length > 0 && (
           <CommandGroup heading="Pending Asks">

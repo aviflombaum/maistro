@@ -15,6 +15,7 @@ import {
   type MaistroConfig,
 } from "./config.ts";
 import { buildOpenUiArgs, resolveNotificationOpenUrl } from "./open-ui.ts";
+import { refreshOpenPrs } from "./github.ts";
 import { PaletteStore } from "./store.ts";
 import {
   dispatchTerminalPrompt,
@@ -1114,6 +1115,28 @@ if (process.env.MAISTRO_DISABLE_POLL !== "1") {
     refreshLiveAgentsAndBroadcast();
   }, cmuxEventsProc ? 15_000 : 3_000);
   cmuxTimer.unref?.();
+
+  // Merge-means-done GitHub PR poller (2m when UI open, 10m idle)
+  let lastPrPollAt = 0;
+  const runPrSync = async () => {
+    const now = Date.now();
+    const minInterval = browserSockets.size > 0 ? 120_000 : 600_000;
+    if (now - lastPrPollAt < minInterval) return;
+    lastPrPollAt = now;
+    try {
+      const res = await refreshOpenPrs(store);
+      if (res.updatedScreens.length > 0) {
+        broadcastState();
+      }
+    } catch {}
+  };
+  setTimeout(() => {
+    void runPrSync();
+  }, 8_000).unref?.();
+  const prTimer = setInterval(() => {
+    void runPrSync();
+  }, 120_000);
+  prTimer.unref?.();
 }
 
 function broadcastReload(hash: string) {
@@ -3348,6 +3371,15 @@ async function handleFetch(
         }
 
         return Response.json({ ok: true, dispatched: "copied", kind, prompt });
+      }
+
+      if (req.method === "GET" && pathname === "/api/search") {
+        const q = url.searchParams.get("q") ?? "";
+        const workspace = url.searchParams.get("workspace") ?? undefined;
+        const limit = parseLimitParam(url.searchParams.get("limit")) ?? 25;
+        const includeArchived = url.searchParams.get("includeArchived") !== "false";
+        const screens = store.searchScreens(q, { workspace, limit, includeArchived });
+        return Response.json({ ok: true, query: q, screens });
       }
 
       if (req.method === "GET" && pathname === "/api/decisions") {
