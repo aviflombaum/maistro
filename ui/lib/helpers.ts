@@ -151,6 +151,10 @@ export function getArtifactDisplayName(artifact: ArtifactRef): string {
   return parts[parts.length - 1] || artifact.path;
 }
 
+export function canEditResponses(screen: Pick<ScreenRecord, "status" | "archivedAt">) {
+  return !screen.archivedAt && (screen.status === "pending" || screen.status === "shown");
+}
+
 export const STATUS_META: Record<
   ScreenStatus,
   { label: string; dotClass: string; badgeClass: string }
@@ -168,7 +172,7 @@ export const STATUS_META: Record<
       "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30",
   },
   shown: {
-    label: "Shown",
+    label: "Open",
     dotClass: "bg-sky-500",
     badgeClass:
       "bg-sky-500/15 text-sky-700 dark:text-sky-300 border-sky-500/30",

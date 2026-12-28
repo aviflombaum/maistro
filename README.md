@@ -149,7 +149,7 @@ EOF
 | `maistro setup [--omakase] [--dry-run] [--no-open] [--no-starter-skills] [--prompt-routing \| --no-prompt-routing]` | Interactive Omakase / Configure setup wizard |
 | `maistro doctor [--json] [--strict]` | Health check for macOS, Ghostty / Rex / `cmux`, daemon, `mAIstro.app`, and skills |
 | `maistro ask [file\|-]` | Push interactive decision screen & wait for submit over WebSocket |
-| `maistro show [file\|-]` | Push non-blocking visual board & exit immediately |
+| `maistro show [file\|-]` | Post an Open board and exit immediately. Choices and checklists work with Execute Selected. |
 | `maistro jobs [--screen <id>] [--json]` | Inspect durable dispatch jobs |
 | `maistro claim <jobId>` | Claim the requested job and print its instructions |
 | `maistro start <id> [items...]` | Mark work approved in chat as running |

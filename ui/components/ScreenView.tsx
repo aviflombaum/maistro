@@ -75,6 +75,7 @@ import {
   getScreenHarness,
   getScreenModel,
   getScreenTitle,
+  canEditResponses,
   isActionableBlock,
   isModifiedClick,
   isTypingTarget,
@@ -249,7 +250,8 @@ export function ScreenView({
   onDirtyChange,
 }: ScreenViewProps) {
   const blocks = useMemo(() => normalizeBlocks(screen.spec), [screen.spec]);
-  const readOnly = screen.mode === "show" || screen.status !== "pending";
+  const readOnly = !canEditResponses(screen);
+  const canSubmit = !readOnly && screen.mode === "ask" && screen.status === "pending";
 
   // Ask form & item execution state
   const [decisions, setDecisions] = useState<Record<string, string | string[] | null>>({});
@@ -614,6 +616,9 @@ export function ScreenView({
   const handleSelectChoice = (block: ChoiceBlock, value: string) => {
     if (readOnly) return;
     markEdited();
+    if (!canSubmit && isActionableBlock(block, screen.actionableOverrides)) {
+      handleToggleSelectItem(block.id, true);
+    }
     setDecisions((prev) => {
       if (block.multi) {
         const current = Array.isArray(prev[block.id]) ? (prev[block.id] as string[]) : [];
@@ -702,7 +707,7 @@ export function ScreenView({
   };
 
   const handleSubmit = () => {
-    if (readOnly || submitting) return;
+    if (!canSubmit || submitting) return;
     setSubmitting(true);
     const payload: ScreenResponse = {
       action: "submit",
@@ -1020,7 +1025,7 @@ export function ScreenView({
       if (selectedItems.size > 0) {
         e.preventDefault();
         void handleExecuteItems(Array.from(selectedItems));
-      } else if (!readOnly && screen.mode === "ask") {
+      } else if (canSubmit) {
         e.preventDefault();
         handleSubmit();
       }
@@ -1202,7 +1207,7 @@ export function ScreenView({
     }
   };
   const showDock =
-    (!readOnly && screen.mode === "ask") ||
+    canSubmit ||
     selectedItems.size > 0 ||
     actionableOpenBlocks.length > 0;
 
@@ -3183,7 +3188,7 @@ export function ScreenView({
                   ⌘↵
                 </kbd>
               </Button>
-            ) : !readOnly && screen.mode === "ask" ? (
+            ) : canSubmit ? (
               <Button
                 type="button"
                 size="default"

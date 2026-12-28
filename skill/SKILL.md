@@ -1,15 +1,15 @@
 ---
 name: maistro
-version: 1.6.0
+version: 1.6.1
 description: mAIstro — persistent, zero-token WebSocket agent orchestration inbox and SQLite decision ledger (CLI: `maistro`) for interactive decisions, architecture reviews, audits, plans, flow diagrams, inline Q&A, and code diffs. Use instead of writing long Markdown responses/artifacts or multi-part terminal questions whenever presenting structured findings or asking the user to make design/plan decisions.
 ---
 
-# `mAIstro` (v1.6.0)
+# `mAIstro` (v1.6.1)
 
 `mAIstro` (`maistro`) is a persistent local daemon (`http://127.0.0.1:4747`) with a workspace-scoped triage inbox (`/w/<workspace>/<screenId>`) and a durable SQLite decision ledger (`~/.local/state/maistro/palette.db`).
 
 - **Never generate custom HTML/CSS/JS** — pipe compact JSON specs into `maistro ask` or `maistro show`.
-- **Prefer `ask` for anything actionable:** Use `maistro ask` (backgrounded cleanly when supported by your harness) whenever the user might pick options, comment, or click **Execute / Execute Selected**. Reserve `show` strictly for passive read-only status boards (or attach `maistro wait <screenId>` in the background to receive item executions on a `show` screen).
+- **Prefer `ask` for anything actionable:** Use `maistro ask` (backgrounded cleanly when supported by your harness) whenever the user might pick options, comment, or click **Execute / Execute Selected**. Use `show` for non-blocking boards. Open boards support choices and checklists through Execute Selected. Use `ask` when you need a submitted answer, including for each ticket in a batch.
 - **Two-layer screen model (Context vs. Tasks):** Use `task` (or `choice` / `checklist` / `diff`) for executable work, bugs, or fixes, and `card` / `metrics` / `table` / `flow` / `code` / `compare` for read-only context/findings. Never emit bugs or concrete fixes as passive `card` blocks and then duplicate them in a checklist at the bottom. Any block accepts `actionable: true | false` to override its default section, and the user can attach pasted screenshots whose local file paths appear in responses/prompts (inspect them with `read_file`). **Do not embed large `diff` blocks by default** in status or review screens — summarize changes concisely in a `task`/`card` block, and only push `diff` blocks when the user explicitly asks or clicks **Request Diff**.
 - **Always pass provenance:** Always pass `--model "<model>" --effort "<effort>"` (or set `"model"` / `"effort"` in the JSON spec) on `ask` and `show` so the user sees which model & effort created every inbox message. Git repo, branch, cwd, harness, and Ghostty / Rex / cmux terminal context are auto-captured.
 - **Stages & completion reporting (REQUIRED):** Items and screens move through stages: **Inbox** (`pending` / `shown` / `answered`) → **Queued** (`queued`) → **In Progress** (`running`) → **To Review** (`review`) → **Waiting** (`waiting`, delegated/blocked) / **Filed** (`filed`, done for now / reference) / **Done** (`done`) (plus `failed`, `deferred`, `superseded`, `dismissed`, and orthogonal `archived`). **Whenever you finish executing a dispatched item or screen, ALWAYS report the completion stage back to mAIstro** so it does not stay stuck in `In Progress` (pass no `itemId`s to `maistro review <screenId>` or include every dispatched `itemId`, plus `maistro update <screenId> --status review` when transitioning the whole screen), and **ALWAYS attach deliverables additively via `--artifact <absPath>` / `maistro artifact add`** (never replacing earlier briefs/docs):

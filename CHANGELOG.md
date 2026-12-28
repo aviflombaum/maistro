@@ -4,6 +4,12 @@ All notable changes to **mAIstro** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.6.1] - 2026-12-28
+
+### Fixed
+
+- Tickets created with `maistro show` now accept choices and checklist selections for Execute Selected. This works on existing tickets without migration. The inbox labels these tickets **Open**. The API still reports `shown`.
+
 ## [1.6.0] - 2026-12-21
 
 ### Added
