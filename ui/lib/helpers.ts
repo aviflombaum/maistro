@@ -152,7 +152,13 @@ export function getArtifactDisplayName(artifact: ArtifactRef): string {
 }
 
 export function canEditResponses(screen: Pick<ScreenRecord, "status" | "archivedAt">) {
-  return !screen.archivedAt && (screen.status === "pending" || screen.status === "shown");
+  return (
+    !screen.archivedAt &&
+    (screen.status === "pending" ||
+      screen.status === "shown" ||
+      screen.status === "answered" ||
+      screen.status === "waiting")
+  );
 }
 
 export const STATUS_META: Record<

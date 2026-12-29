@@ -1021,6 +1021,7 @@ export function ScreenView({
   // Keyboard shortcuts: J/K navigate rows, 1-9 select choice, C comment, S star, X select, Cmd/Ctrl+Enter submit/execute
   const keyDownHandlerRef = useRef<(e: KeyboardEvent) => void>(() => {});
   keyDownHandlerRef.current = (e: KeyboardEvent) => {
+    if (e.defaultPrevented) return;
     if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
       if (selectedItems.size > 0) {
         e.preventDefault();

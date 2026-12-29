@@ -143,9 +143,11 @@ export function ItemThread({
             (blockComment.trim() || blockAttachments.length > 0)
           ) {
             e.preventDefault();
+            e.stopPropagation();
             onSend();
           } else if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
             e.preventDefault();
+            e.stopPropagation();
             onBlur(blockComment);
           }
         }}
