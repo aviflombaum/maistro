@@ -48,6 +48,15 @@ describe("opt-in Umami + Sentry telemetry", () => {
       arch: "arm64",
       terminals: "rex",
     });
+
+    const pageview = buildUmamiPayload({ url: "/daemon", title: "mAIstro · daemon" }) as {
+      type: string;
+      payload: Record<string, unknown>;
+    };
+    expect(pageview.type).toBe("event");
+    expect(pageview.payload.name).toBeUndefined();
+    expect(pageview.payload.url).toBe("/daemon");
+    expect(pageview.payload.title).toBe("mAIstro · daemon");
   });
 
   test("parseSentryDsn and buildSentryEnvelope format a valid scrubbed Sentry envelope", () => {

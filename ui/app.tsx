@@ -26,7 +26,7 @@ import { Button } from "./components/ui/button.tsx";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "./components/ui/tooltip.tsx";
 import { getScreenTitle, isModifiedClick, isParkedStatus, isStaleStatus, pickDefaultActiveScreen } from "./lib/helpers.ts";
 import { cn } from "./lib/utils.ts";
-import { configureBrowserTelemetry } from "./lib/telemetry.ts";
+import { configureBrowserTelemetry, trackPageview, trackUiEvent } from "./lib/telemetry.ts";
 import { useInboxHistory } from "./lib/useInboxHistory.ts";
 import {
   clearAllNotifications,
@@ -278,6 +278,17 @@ function App() {
   useEffect(() => {
     configureBrowserTelemetry(uiConfig.telemetry, version);
   }, [uiConfig.telemetry, version]);
+
+  useEffect(() => {
+    if (!uiConfig.telemetry) return;
+    trackPageview(route.kind);
+  }, [uiConfig.telemetry, route.kind]);
+
+  useEffect(() => {
+    if (cmdOpen && uiConfig.telemetry) {
+      trackUiEvent("search_used");
+    }
+  }, [cmdOpen, uiConfig.telemetry]);
 
   // Apply theme class on <html>
   useEffect(() => {

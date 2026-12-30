@@ -4,6 +4,13 @@ All notable changes to **mAIstro** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.2] - 2026-12-30
+
+### Added
+
+- **Opt-in anonymous usage & crash reporting (`Settings → Privacy & Diagnostics`):** Toggle anonymous usage pageviews and coarse feature events (self-hosted Umami) plus path-scrubbed daemon and browser crash reports (Sentry). Off by default, never transmits prompts, ticket content, file paths, or repo names, and honors `MAISTRO_NO_TELEMETRY=1` / `DO_NOT_TRACK=1`.
+- **Developer ID signed & Apple-notarized local releases (`bun run release:local`):** Added optional `CODESIGN_IDENTITY` Hardened Runtime + inside-out Sparkle signing in `scripts/build-app.ts` and a one-command clean-worktree release script that builds, signs, notarizes, staples, smoke-tests, and Sparkle-signs DMGs locally.
+
 ## [1.7.1] - 2026-12-30
 
 ### Added

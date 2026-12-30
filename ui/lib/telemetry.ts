@@ -3,6 +3,10 @@
  * Strictly inert until enabled via `setBrowserTelemetryEnabled(true)`.
  */
 
+const UMAMI_ENDPOINT = "https://u.wip.dev/api/send";
+const UMAMI_WEBSITE_ID = "07e8c633-e6a9-4da6-be20-800e757b3dc2";
+const UMAMI_HOSTNAME = "app.maistro.avi.nyc";
+
 const SENTRY_DSN =
   "https://ef2c095dc7b5d473ca3749c7b41e593c@o4505545362243584.ingest.us.sentry.io/4512692700184576";
 const SENTRY_ENVELOPE_URL =
@@ -11,6 +15,63 @@ const SENTRY_ENVELOPE_URL =
 let enabled = false;
 let appVersion = "unknown";
 let listenersInstalled = false;
+
+function isNativeShell(): boolean {
+  return typeof document !== "undefined" && document.documentElement.dataset.maistroNative === "1";
+}
+
+function postUmami(payload: Record<string, unknown>): void {
+  if (!enabled) return;
+  try {
+    void fetch(UMAMI_ENDPOINT, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        type: "event",
+        payload: {
+          website: UMAMI_WEBSITE_ID,
+          hostname: UMAMI_HOSTNAME,
+          language: typeof navigator !== "undefined" ? navigator.language || "en-US" : "en-US",
+          screen:
+            typeof window !== "undefined" && window.screen
+              ? `${window.screen.width}x${window.screen.height}`
+              : undefined,
+          ...payload,
+        },
+      }),
+      keepalive: true,
+    }).catch(() => {});
+  } catch {}
+}
+
+/**
+ * Send an anonymous Umami pageview for a top-level view (never includes workspace names or ticket IDs).
+ */
+export function trackPageview(viewKind: string): void {
+  const safeView = viewKind.replace(/[^a-z0-9-]/gi, "") || "inbox";
+  postUmami({
+    url: `/${safeView}`,
+    title: `mAIstro · ${safeView}`,
+  });
+}
+
+/**
+ * Send a coarse, privacy-safe Umami custom event from the UI.
+ */
+export function trackUiEvent(
+  eventName: string,
+  data?: Record<string, string | number | boolean>,
+): void {
+  postUmami({
+    url: "/app",
+    name: eventName,
+    data: {
+      version: appVersion,
+      native: isNativeShell(),
+      ...(data ?? {}),
+    },
+  });
+}
 
 function scrub(text: string): string {
   return text

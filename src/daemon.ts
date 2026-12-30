@@ -2281,6 +2281,20 @@ async function handleFetch(
           }, 1800);
         }
 
+        if (process.env.MAISTRO_DB_FILE !== "none") {
+          void sendUmamiEvent({
+            enabled: loadConfig().telemetry,
+            eventName: "screen_created",
+            url: "/daemon",
+            data: {
+              version: PALETTE_VERSION,
+              mode,
+              hasLinear: Boolean(record.linearIssues && record.linearIssues.length > 0),
+              hasPr: Boolean(record.prs && record.prs.length > 0),
+            },
+          });
+        }
+
         return Response.json({
           ok: true,
           id: record.id,
@@ -3305,6 +3319,14 @@ async function handleFetch(
                 dispatchedVia: "waiter",
                 ...(awaitingAck ? { leaseExpiresAt: Date.now() + WAITER_ACK_TIMEOUT_MS } : {}),
               });
+              if (process.env.MAISTRO_DB_FILE !== "none") {
+                void sendUmamiEvent({
+                  enabled: loadConfig().telemetry,
+                  eventName: "execute_dispatched",
+                  url: "/daemon",
+                  data: { version: PALETTE_VERSION, adapter: "waiter" },
+                });
+              }
 
               cliWaiters.delete(screenId);
               store.markDelivered(updated.id);
@@ -3457,6 +3479,14 @@ async function handleFetch(
         const updated = store.updateScreen(screenId, patch, actor);
         if (!updated) {
           return Response.json({ ok: false, error: "Screen not found" }, { status: 404 });
+        }
+        if (patch.status && process.env.MAISTRO_DB_FILE !== "none") {
+          void sendUmamiEvent({
+            enabled: loadConfig().telemetry,
+            eventName: "screen_stage_changed",
+            url: "/daemon",
+            data: { version: PALETTE_VERSION, status: patch.status, actor },
+          });
         }
         closeWaitersIfTerminal(updated);
         const stateVals = patch.itemStates
@@ -3909,6 +3939,14 @@ const wsHandlers: NonNullable<Parameters<typeof Bun.serve<WsData>>[0]["websocket
           }
 
           broadcastState();
+          if (process.env.MAISTRO_DB_FILE !== "none") {
+            void sendUmamiEvent({
+              enabled: loadConfig().telemetry,
+              eventName: "screen_answered",
+              url: "/daemon",
+              data: { version: PALETTE_VERSION, mode: updated.mode },
+            });
+          }
         }
       },
       close(ws) {
@@ -4000,16 +4038,22 @@ function getAvailableTerminalTag(): string {
 function sendTelemetryStartupPing(): Promise<boolean> {
   if (process.env.MAISTRO_DB_FILE === "none") return Promise.resolve(false);
   const cfg = loadConfig();
+  const data = {
+    version: PALETTE_VERSION,
+    os: process.platform,
+    arch: process.arch,
+    terminals: getAvailableTerminalTag(),
+  };
+  void sendUmamiEvent({
+    enabled: cfg.telemetry,
+    url: "/daemon",
+    title: "mAIstro · daemon",
+  });
   return sendUmamiEvent({
     enabled: cfg.telemetry,
     eventName: "app_started",
     url: "/daemon",
-    data: {
-      version: PALETTE_VERSION,
-      os: process.platform,
-      arch: process.arch,
-      terminals: getAvailableTerminalTag(),
-    },
+    data,
   });
 }
 

@@ -75,8 +75,9 @@ export function parseSentryDsn(dsn: string): ParsedSentryDsn | null {
 }
 
 export function buildUmamiPayload(opts: {
-  eventName: string;
+  eventName?: string;
   url?: string;
+  title?: string;
   data?: Record<string, string | number | boolean>;
 }): Record<string, unknown> {
   return {
@@ -86,7 +87,8 @@ export function buildUmamiPayload(opts: {
       hostname: UMAMI_HOSTNAME,
       language: "en-US",
       url: opts.url ?? "/daemon",
-      name: opts.eventName,
+      ...(opts.title ? { title: opts.title } : {}),
+      ...(opts.eventName ? { name: opts.eventName } : {}),
       ...(opts.data ? { data: opts.data } : {}),
     },
   };
@@ -181,8 +183,9 @@ export function buildSentryEnvelope(opts: {
 
 export async function sendUmamiEvent(opts: {
   enabled: boolean;
-  eventName: string;
+  eventName?: string;
   url?: string;
+  title?: string;
   data?: Record<string, string | number | boolean>;
   fetchImpl?: typeof fetch;
 }): Promise<boolean> {
@@ -193,7 +196,7 @@ export async function sendUmamiEvent(opts: {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        "User-Agent": `mAIstro/${opts.data?.version ?? "unknown"} (${process.platform}; ${process.arch})`,
+        "User-Agent": `Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) mAIstro/${opts.data?.version ?? "app"}`,
       },
       body: JSON.stringify(buildUmamiPayload(opts)),
       signal: AbortSignal.timeout(3_000),
