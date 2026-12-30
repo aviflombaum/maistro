@@ -13,17 +13,23 @@ curl -fsSL https://maistro.avi.nyc/install.sh | cmp dist/install.sh -
 
 ## Build and verify
 
-Use a clean checkout on Apple silicon (`arm64`). Run `bun install --frozen-lockfile`, `bun run build:ui`, `bun run build:app --standalone`, `bash scripts/dmg.sh` and `bash scripts/smoke-dmg.sh dist/*.dmg`. Local builds omit Sparkle unless the pinned framework and public key are supplied. Only publish the CI image verified below. The CI-only installer rehearsal uses a disposable runner login and the real per-user LaunchAgent.
+Use a clean checkout on Apple silicon (`arm64`). Run `bun install --frozen-lockfile`, `bun run build:ui`, `bun run build:app --standalone`, `bash scripts/dmg.sh` and `bash scripts/smoke-dmg.sh dist/*.dmg`. Unsigned local dev builds omit `CODESIGN_IDENTITY` (using ad-hoc `--sign -`) and omit Sparkle unless the pinned framework and public key are supplied. CI (`macOS distribution`) exercises this unsigned build and a disposable runner login with the real per-user LaunchAgent on PRs and tags.
 
-## Release an ad hoc Mac build
+## Release a signed & notarized Mac build
 
-The app, CLI and daemon are ad hoc signed. There is no Apple Developer ID or notarization step. Make the first-launch warning visible alongside each download. Keep Gatekeeper enabled. Users can review [Apple’s instructions](https://support.apple.com/en-us/102445) if macOS blocks a trusted download.
+Published macOS releases are signed with an Apple **Developer ID Application** certificate (Hardened Runtime with Bun JIT entitlements in `macos/bun-entitlements.plist`, plus inside-out signing of `Sparkle.framework`) and notarized + stapled via Apple's notary service (`xcrun notarytool` + `xcrun stapler`). Gatekeeper accepts published releases without a first-launch override. Ad-hoc signing is used only for unsigned local dev builds and CI verification.
 
-1. Keep the Sparkle signing key in the release Mac’s Keychain under account `dev.maistro.updates`. Back it up securely outside the repository. Never regenerate the key for an existing update channel. CI embeds only `macos/SparklePublicKey.txt`.
-2. Finalize the changelog through a PR. Check the clean merged revision with `bun scripts/release.ts --tag vX.Y.Z`. Push its annotated version tag. The **macOS distribution** workflow builds the Apple silicon (`arm64`) DMG, verifies the ad hoc app signature, CPU, public key, feed URL and increasing workflow build number, exercises installation and assembles the DMG, cask, installer, notes and hashes. It never publishes. A fresh workflow dispatch on the tag is available before publication.
-3. Verify the workflow SHA matches the tag. From that exact checkout, run `bash scripts/sparkle.sh` and download the artifact with `gh run download RUN_ID -n release-candidate -D dist/candidate` into an empty directory. Compare the build number against the previous release. Run `bash scripts/sign-release.sh dist/candidate` on the release Mac. It checks the hashes, signs the update archive through Sparkle, verifies the signature and URL, and refreshes SHA256SUMS. Do not edit a DMG after verification.
-4. Test the candidate in the disposable guest below. For migration, exercise login, source handoff, retained decisions, CLI paths and active-job deferral. Test an upgrade from the previous packaged version when available. Stage the candidate files on a draft GitHub release with release-notes.md as the body. Verify the draft files against SHA256SUMS before making it latest. Check the public feed and download hashes afterward. Never replace a published asset.
-5. Rehearse the [Homebrew cask](homebrew.md) before promoting the tap. Roll out the website separately after staging. Check both first launch and updates on supported Macs.
+1. Keep the Sparkle signing key in the release Mac’s Keychain under account `dev.maistro.updates`, the Developer ID Application certificate in the login Keychain, and an `xcrun notarytool` Keychain profile (default `avi-notary`). Back keys up securely outside the repository. Never regenerate the Sparkle key for an existing update channel. CI embeds only `macos/SparklePublicKey.txt`.
+2. Finalize the changelog through a PR. Check the clean merged revision with `bun scripts/release.ts --tag vX.Y.Z`. Push its annotated version tag (`git tag -a vX.Y.Z -m "vX.Y.Z" && git push origin vX.Y.Z`).
+3. On the release Mac, run the dry-run release script:
+   ```bash
+   bun run release:local vX.Y.Z
+   ```
+   Supported environment variables: `CODESIGN_IDENTITY` (auto-detects the first `Developer ID Application` identity if unset), `NOTARY_PROFILE` (defaults to `avi-notary`), and `BUILD_NUMBER` (defaults to `max(latest GitHub appcast sparkle:version, 25) + 1`).
+   The script builds inside a clean detached git worktree under `.worktrees/release-<version>` at the tag (leaving the main working tree untouched and cleaning up on exit). It installs dependencies, builds the UI, reuses or downloads Sparkle, validates the tag, builds and Developer ID signs `mAIstro.app`, builds and signs the DMG, submits to Apple notarization (`xcrun notarytool submit --wait`), staples and validates the ticket, checks Gatekeeper (`spctl`), runs `scripts/smoke-dmg.sh`, generates `maistro.rb`, `install.sh`, `release-notes.md`, and `SHA256SUMS`, and runs `scripts/sign-release.sh` into `dist/candidate-<version>/`. Do not edit a DMG after verification.
+4. Test the candidate in the disposable guest below. For migration, exercise login, source handoff, retained decisions, CLI paths and active-job deferral. Test an upgrade from the previous packaged version when available.
+5. Publish the GitHub Release by running the printed `gh release create` command (or re-running with `bun run release:local vX.Y.Z --publish`). Verify the public feed and download hashes afterward. Never replace a published asset.
+6. Rehearse the [Homebrew cask](homebrew.md) before promoting `aviflombaum/homebrew-tap` (using the printed tap commands). Roll out the website separately after staging. Check both first launch and updates on supported Macs.
 
 ## Recovery
 
@@ -40,7 +46,7 @@ tart clone maistro-clean maistro-candidate
 tart run maistro-candidate
 ```
 
-Test the package before installing any development tools. Check the version, CLI path, persistent inbox after restart and a real claim with Ghostty, Rex, or cmux. Test a source install and migration in another clone. Never copy a real ledger, personal logins or signing keys to the guest. A local ad hoc build can test packaging. Check the actual browser download on a clean Mac to exercise Gatekeeper.
+Test the package before installing any development tools. Check the version, CLI path, persistent inbox after restart and a real claim with Ghostty, Rex, or cmux. Test a source install and migration in another clone. Never copy a real ledger, personal logins or signing keys to the guest. An unsigned local ad-hoc build can test packaging, while a browser download of the signed and notarized release DMG verifies Gatekeeper accepts it cleanly.
 
 ### Verify ledger recovery before release
 
@@ -50,4 +56,4 @@ The script clones the template and installs the DMG inside that clone. It record
 
 ## Notes and version checks
 
-Keep the current version in package.json. During preparation use a numbered changelog section marked Unreleased. Finalize its date before tagging. CI checks version metadata, and the protected job rejects a tag that does not match a dated top entry. Use the artifact’s release-notes.md for the GitHub release. Sparkle embeds the same entry as HTML. The workflow run number is the independent increasing build number.
+Keep the current version in package.json. During preparation use a numbered changelog section marked Unreleased. Finalize its date before tagging. CI checks version metadata, and `scripts/release.ts --tag` rejects a tag that does not match a dated top entry. Use the candidate’s `release-notes.md` for the GitHub release. Sparkle embeds the same entry as HTML. `BUILD_NUMBER` (auto-incremented from the latest GitHub appcast `sparkle:version` in `scripts/release-local.sh`, or supplied explicitly) is the independent increasing build number.

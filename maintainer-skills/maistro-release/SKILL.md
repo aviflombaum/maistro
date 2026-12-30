@@ -1,6 +1,6 @@
 ---
 name: maistro-release
-description: Prepare, rehearse and verify a mAIstro macOS release, including versioning, release PRs, Tart, ad hoc DMGs, Sparkle and Homebrew. Use for release readiness or a requested rollout.
+description: Prepare, rehearse and verify a mAIstro macOS release, including versioning, release PRs, Tart, signed & notarized DMGs, Sparkle and Homebrew. Use for release readiness or a requested rollout.
 ---
 
 # mAIstro release
@@ -19,6 +19,6 @@ Run in aviflombaum/maistro. Read docs/distribution.md and docs/homebrew.md befor
 
 ## Release only within approval
 
-Finalize the date through review. Verify a clean exact main checkout and `bun scripts/release.ts --tag vX.Y.Z`. Confirm the tag is unused, then create and push the approved annotated tag. The tag starts macOS distribution. Verify the exact tag SHA, Apple silicon tests and increasing CFBundleVersion. Use the ad hoc binary from release-candidate. Run scripts/sign-release.sh with the release Mac’s Sparkle Keychain account as described in docs/distribution.md. Verify the update signature, hashes, URL, service ownership and VM recovery. Disclose the first-launch warning and test Gatekeeper with a browser download. Never substitute a rehearsal image or expose the private key to CI.
+Finalize the date through review. Verify a clean exact main checkout and `bun scripts/release.ts --tag vX.Y.Z`. Confirm the tag is unused, then create and push the approved annotated tag. On the release Mac, run `bun run release:local vX.Y.Z` (dry-run by default) to build from a clean detached worktree, Developer ID sign with Hardened Runtime, Apple notarize, staple, verify Gatekeeper (`spctl`), smoke-test the DMG, generate `maistro.rb`, `install.sh`, `release-notes.md`, and `SHA256SUMS`, and Sparkle-sign into `dist/candidate-X.Y.Z/` using the release Mac's Sparkle Keychain account (`dev.maistro.updates`). Verify the increasing `CFBundleVersion`, update signature, hashes, URL, service ownership and VM recovery. Test Gatekeeper with a browser download on a clean Mac. Never substitute an unsigned rehearsal image or expose private signing keys to CI.
 
-Use release-notes.md from the candidate as GitHub release notes. Verify the approved public download hashes, Sparkle appcasts and previous-version upgrade, generated cask and tap install, README and public installer pin against the release. Distinguish a missing channel from a failed check. Stop on partial publication and follow docs/distribution.md recovery. Report exact versions, URLs and remaining gates in mAIstro.
+Publish the GitHub Release only with explicit approval (via `bun run release:local vX.Y.Z --publish` or the printed `gh release create` command using `release-notes.md` from the candidate). Verify the approved public download hashes, Sparkle appcasts and previous-version upgrade, generated cask and tap install, README and public installer pin against the release. Distinguish a missing channel from a failed check. Stop on partial publication and follow docs/distribution.md recovery. Report exact versions, URLs and remaining gates in mAIstro.

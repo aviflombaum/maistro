@@ -1,10 +1,10 @@
 # Rehearse a Homebrew release
 
-The cask installs the same ad hoc Apple silicon (`arm64`) DMG as the direct download. Homebrew owns the CLI link. Use a disposable logged-in Apple silicon Mac starting from a clean snapshot with Homebrew available and no existing mAIstro installation.
+The cask installs the same Developer ID signed and Apple notarized Apple silicon (`arm64`) DMG as the direct download. Homebrew owns the CLI link. Use a disposable logged-in Apple silicon Mac starting from a clean snapshot with Homebrew available and no existing mAIstro installation.
 
 ## Generate the candidate
 
-Use the release checkout with the tested release image in `dist/`. The generator reads the stable version from `package.json` and checks the disk image for corruption before hashing. Verify the Sparkle signature separately. Homebrew can flag a missing Developer ID or notarization. Keep normal quarantine checks enabled. The filename must be `mAIstro-<version>-arm64.dmg`. Never replace a published image in place.
+`bun run release:local` generates `dist/candidate-<version>/maistro.rb` automatically from the signed, notarized DMG. To regenerate it manually from a release checkout with the tested release image in `dist/`, run the generator below. It reads the stable version from `package.json` and checks the disk image for corruption before hashing. Verify the Sparkle signature separately. Keep normal quarantine checks enabled. The filename must be `mAIstro-<version>-arm64.dmg`. Never replace a published image in place.
 
 ```bash
 set -eu

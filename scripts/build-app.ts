@@ -16,6 +16,7 @@ import { dirname, join, resolve } from "node:path";
 
 const ROOT = resolve(dirname(import.meta.dir));
 const SWIFT_SRC = join(ROOT, "macos", "MaistroApp.swift");
+const BUN_ENTITLEMENTS = join(ROOT, "macos", "bun-entitlements.plist");
 const FAVICON_SVG = join(ROOT, "ui", "assets", "favicon.svg");
 const PKG_JSON = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")) as { version?: string };
 const VERSION = PKG_JSON.version;
@@ -30,9 +31,13 @@ const INSTALL_TARGET = join(INSTALL_DIR, `${APP_NAME}.app`);
 
 const standalone = process.argv.includes("--standalone");
 const sparkle = process.env.SPARKLE_PUBLIC_KEY;
+const codesignIdentity = process.env.CODESIGN_IDENTITY?.trim() || "";
 const buildNumber = process.env.BUILD_NUMBER || VERSION;
 if (!/^\d+(\.\d+){0,2}$/.test(buildNumber)) throw Error("Invalid build number");
 if (sparkle && (!standalone || !/^[A-Za-z0-9+/]{43}=$/.test(sparkle))) throw Error("Invalid Sparkle configuration");
+if (codesignIdentity && standalone && !existsSync(BUN_ENTITLEMENTS)) {
+  throw Error(`Missing Bun entitlements plist: ${BUN_ENTITLEMENTS}`);
+}
 const shouldInstall = process.argv.includes("--install");
 if (shouldInstall && (standalone || existsSync(join(INSTALL_TARGET, "Contents/MacOS/maistro-cli")))) {
   throw Error("Install packaged apps by copying the DMG. Move an existing packaged copy before installing a development build.");
@@ -261,7 +266,25 @@ async function main() {
       const output = join(macosDir, name);
       run([process.execPath, "build", "--compile", join(ROOT, entry), "--outfile", output,
         "--define", "process.env.MAISTRO_BUILD_ID=" + JSON.stringify(process.env.GITHUB_SHA || "local")], name);
-      run(["codesign", "--force", "--sign", "-", output], name);
+      if (codesignIdentity) {
+        run(
+          [
+            "/usr/bin/codesign",
+            "--force",
+            "--options",
+            "runtime",
+            "--timestamp",
+            "--entitlements",
+            BUN_ENTITLEMENTS,
+            "--sign",
+            codesignIdentity,
+            output,
+          ],
+          `codesign ${name}`,
+        );
+      } else {
+        run(["codesign", "--force", "--sign", "-", output], name);
+      }
     }
     for (const asset of ["dist/ui", "skill", "starter-skills"]) {
       cpSync(join(ROOT, asset), join(resourcesDir, asset), { recursive: true });
@@ -271,8 +294,50 @@ async function main() {
     }
   }
 
-  // Ad-hoc sign so LaunchServices registers maistro:// URL scheme cleanly
-  run(["/usr/bin/codesign", "--force", "--sign", "-", APP_BUNDLE], "codesign");
+  if (codesignIdentity) {
+    const signHardened = (target: string, label: string, extraArgs: string[] = []) => {
+      run(
+        [
+          "/usr/bin/codesign",
+          "--force",
+          "--options",
+          "runtime",
+          "--timestamp",
+          ...extraArgs,
+          "--sign",
+          codesignIdentity,
+          target,
+        ],
+        label,
+      );
+    };
+
+    const sparkleFramework = join(contentsDir, "Frameworks", "Sparkle.framework");
+    if (existsSync(sparkleFramework)) {
+      const sparkleVersionDir = join(sparkleFramework, "Versions", "B");
+      signHardened(
+        join(sparkleVersionDir, "XPCServices", "Installer.xpc"),
+        "codesign Sparkle Installer.xpc",
+        ["--preserve-metadata=entitlements"],
+      );
+      signHardened(
+        join(sparkleVersionDir, "XPCServices", "Downloader.xpc"),
+        "codesign Sparkle Downloader.xpc",
+        ["--preserve-metadata=entitlements"],
+      );
+      signHardened(join(sparkleVersionDir, "Autoupdate"), "codesign Sparkle Autoupdate");
+      signHardened(join(sparkleVersionDir, "Updater.app"), "codesign Sparkle Updater.app");
+      signHardened(sparkleFramework, "codesign Sparkle.framework");
+    }
+
+    signHardened(binaryOut, `codesign ${APP_NAME}`);
+    signHardened(APP_BUNDLE, `codesign ${APP_NAME}.app`);
+    run(["/usr/bin/codesign", "--verify", "--strict", "--deep", APP_BUNDLE], "codesign verify");
+    console.log(`[build:app] Signed with ${codesignIdentity} (Hardened Runtime)`);
+  } else {
+    // Ad-hoc sign so LaunchServices registers maistro:// URL scheme cleanly
+    run(["/usr/bin/codesign", "--force", "--sign", "-", APP_BUNDLE], "codesign");
+  }
   console.log(`[build:app] Built ${APP_BUNDLE}`);
 
   if (shouldInstall) {
