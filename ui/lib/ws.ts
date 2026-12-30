@@ -581,6 +581,7 @@ export async function updateConfig(
     port: number;
     standaloneQA: boolean;
     openBehavior: "ask" | "always" | "manual";
+    linearWorkspace: string | null;
     features: Partial<import("../../src/types.ts").UiConfigSnapshot["features"]>;
     views: Partial<import("../../src/types.ts").UiConfigSnapshot["views"]>;
   }>,

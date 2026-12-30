@@ -62,10 +62,10 @@ To change ports, edit `port` in the config below and rerun `maistro setup`. Setu
 ## 🎯 Highlights
 
 - **🖥️ Native macOS App Shell (`mAIstro.app`):** Frameless AppKit + `WKWebView` wrapper compiled with `swiftc` (zero Chromium/Electron bloat), native dark/light theme sync, live Dock unread badge, `maistro://` deep links, `Settings…` (`⌘,`), and a macOS **Menu Bar status item** (`wand.and.stars` + live pending count).
-- **⚙️ Configurable Settings & Feature Flags (`⌘,`):** Turn optional workflows (`To Review Stage`, `AI Critique`, `Deep Research`, `Create Skill`, `Standalone Q&A`, `Sweep Done`, `Live Agents`) and sidebar views on or off — persisted in `~/.config/maistro/config.json` and synced live between browser and `mAIstro.app`.
+- **⚙️ Configurable Settings & Feature Flags (`⌘,`):** Turn optional workflows (`To Review Stage`, `Linear Issues`, `AI Critique`, `Deep Research`, `Create Skill`, `Standalone Q&A`, `Sweep Done`, `Live Agents`) and sidebar views on or off — persisted in `~/.config/maistro/config.json` and synced live between browser and `mAIstro.app`.
 - **📋 Standalone Tickets (`⌘N`) & Priority Backlog:** Create tickets/to-dos with optional sub-tasks directly in mAIstro (no agent required) and manage deferred screens + punted `.maistro/deferred/*.md` items in a unified `P0`–`P3` Backlog view.
 - **🧩 10 Interactive Block Primitives:** `choice`, `checklist`, `task`, `diff` (`@pierre/diffs` with click-to-comment on any line), `code`, `compare`, `flow` (Mermaid), `table`, `metrics`, and `card`.
-- **🔄 End-to-End Stage Pipeline & PR Auto-Close:** `Inbox` → `In Progress` → optional `To Review` → `Done`, with attached artifacts, first-class GitHub PR links, and background `gh` sync that marks screens `done` when their PRs merge.
+- **🔄 End-to-End Stage Pipeline, PR Auto-Close & Linear Issues:** `Inbox` → `In Progress` → optional `To Review` → `Done`, with attached artifacts, first-class [Linear issues & sub-issues](docs/linear.md) on screens and subtasks, GitHub PR links, and background `gh` sync that marks screens `done` when their PRs merge.
 - **⚡ Built for Ghostty, Rex & `cmux`:** Unified `TerminalAdapter` layer polling active Ghostty, Rex, and `cmux` sessions side-by-side (including native OSC 7501 `program_status` in Rex), 1-click jump to window/tab/pane, and direct atomic prompt dispatch (`maistro claim`) back to the originating agent.
 - **🗄️ Local-First SQLite Decision Ledger & FTS5 Search:** Every choice, checklist, item comment, diff line comment, and note is indexed in `~/.local/state/maistro/palette.db` (WAL mode) with full-ticket FTS5 search in `⌘K`. The ledger stays on your Mac. See below for what agents receive.
 
@@ -154,8 +154,10 @@ EOF
 | `maistro claim <jobId>` | Claim the requested job and print its instructions |
 | `maistro start <id> [items...]` | Mark work approved in chat as running |
 | `maistro completions [zsh \| bash \| fish]` | Print shell completions |
-| `maistro review <id> [items...]` | Move screen/items to **To Review** (`--note`, `--artifact`, `--pr`) |
-| `maistro done <id> [items...]` | Mark screen/items **Done** |
+| `maistro review <id> [items...]` | Move screen/items to **To Review** (`--note`, `--artifact`, `--pr`, `--linear`) |
+| `maistro done <id> [items...]` | Mark screen/items **Done** (`--note`, `--artifact`, `--pr`, `--linear`) |
+| `maistro linear add\|remove <id> <urlOrKey>` | Attach or unlink first-class [Linear issues & sub-issues](docs/linear.md) (`--block`, `--parent`, `--status`, `--state-type`) |
+| `maistro pr add\|remove <id> <prUrl>` | Attach or unlink GitHub/GitLab PR links (`--block`, `--status`) |
 | `maistro open [workspace]` | Ensure daemon is running & focus `mAIstro.app` (or browser) |
 | `maistro history \| search \| export` | Browse, search, or export the SQLite decision ledger to Markdown |
 | `maistro install \| uninstall \| upgrade` | Manage the service. Source upgrade rebuilds the checkout without pulling. Packaged upgrade directs you to the updater |
@@ -181,7 +183,8 @@ Minimal local config lives at `~/.config/maistro/config.json` (created automatic
 {
   "userName": "Alex",
   "extraSkillDirs": ["~/code/my-skills"],
-  "port": 4747
+  "port": 4747,
+  "linearWorkspace": "acme"
 }
 ```
 

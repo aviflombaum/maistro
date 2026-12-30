@@ -14,6 +14,7 @@ export interface MaistroFeaturesConfig {
   createSkillDrawer: boolean;
   sweepDone: boolean;
   liveAgents: boolean;
+  linear: boolean;
 }
 
 export interface MaistroViewsConfig {
@@ -29,6 +30,7 @@ export const DEFAULT_FEATURES: MaistroFeaturesConfig = {
   createSkillDrawer: false,
   sweepDone: true,
   liveAgents: true,
+  linear: true,
 };
 
 export const DEFAULT_VIEWS: MaistroViewsConfig = {
@@ -43,6 +45,7 @@ export interface MaistroConfig {
   port?: number;
   standaloneQA?: boolean;
   openBehavior?: OpenBehavior;
+  linearWorkspace?: string;
   features?: Partial<MaistroFeaturesConfig>;
   views?: Partial<MaistroViewsConfig>;
 }
@@ -53,8 +56,17 @@ export interface ResolvedMaistroConfig {
   port: number;
   standaloneQA: boolean;
   openBehavior: OpenBehavior;
+  linearWorkspace?: string;
   features: MaistroFeaturesConfig;
   views: MaistroViewsConfig;
+}
+
+export function normalizeLinearWorkspace(raw?: string | null): string | undefined {
+  const trimmed = (raw ?? "").trim();
+  if (!trimmed) return undefined;
+  const urlMatch = trimmed.match(/^https?:\/\/linear\.app\/([^/?#]+)/i);
+  const slug = (urlMatch?.[1] ?? trimmed).replace(/^\/+|\/+$/g, "").trim();
+  return slug || undefined;
 }
 
 export const CONFIG_PATH = join(homedir(), ".config", "maistro", "config.json");
@@ -154,6 +166,7 @@ export function loadConfig(): ResolvedMaistroConfig {
     createSkillDrawer: typeof rawFeat.createSkillDrawer === "boolean" ? rawFeat.createSkillDrawer : DEFAULT_FEATURES.createSkillDrawer,
     sweepDone: typeof rawFeat.sweepDone === "boolean" ? rawFeat.sweepDone : DEFAULT_FEATURES.sweepDone,
     liveAgents: typeof rawFeat.liveAgents === "boolean" ? rawFeat.liveAgents : DEFAULT_FEATURES.liveAgents,
+    linear: typeof rawFeat.linear === "boolean" ? rawFeat.linear : DEFAULT_FEATURES.linear,
   };
   const rawViews = raw.views && typeof raw.views === "object" ? raw.views : {};
   const hidden = Array.isArray(rawViews.hidden)
@@ -177,7 +190,19 @@ export function loadConfig(): ResolvedMaistroConfig {
       ? rawViews.defaultSort
       : DEFAULT_VIEWS.defaultSort;
   const views: MaistroViewsConfig = { hidden, hideEmptySecondary, defaultSort };
-  return { userName, extraSkillDirs, port, standaloneQA, openBehavior, features, views };
+  const linearWorkspace = normalizeLinearWorkspace(
+    typeof raw.linearWorkspace === "string" ? raw.linearWorkspace : undefined,
+  );
+  return {
+    userName,
+    extraSkillDirs,
+    port,
+    standaloneQA,
+    openBehavior,
+    ...(linearWorkspace ? { linearWorkspace } : {}),
+    features,
+    views,
+  };
 }
 
 export function saveConfig(patch: MaistroConfig): ResolvedMaistroConfig {
@@ -192,6 +217,14 @@ export function saveConfig(patch: MaistroConfig): ResolvedMaistroConfig {
       ? { views: { ...(existing.views ?? {}), ...patch.views } }
       : {}),
   };
+  if ("linearWorkspace" in patch) {
+    const normalized = normalizeLinearWorkspace(patch.linearWorkspace);
+    if (normalized) {
+      merged.linearWorkspace = normalized;
+    } else {
+      delete merged.linearWorkspace;
+    }
+  }
   const path = getConfigPath();
   mkdirSync(dirname(path), { recursive: true });
   writeFileSync(path, `${JSON.stringify(merged, null, 2)}\n`, "utf8");

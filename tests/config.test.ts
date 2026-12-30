@@ -50,4 +50,26 @@ describe("maistro config & feature flags", () => {
     expect(updated2.features.aiReviewDrawer).toBe(true);
     expect(updated2.views.defaultSort).toBe("priority");
   });
+
+  test("normalizes linearWorkspace slug from URL or bare slug and supports clearing + features.linear toggle", () => {
+    tempDir = mkdtempSync(join(tmpdir(), "maistro-cfg-linear-"));
+    process.env.MAISTRO_CONFIG_PATH = join(tempDir, "config.json");
+
+    expect(loadConfig().features.linear).toBe(true);
+    expect(loadConfig().linearWorkspace).toBeUndefined();
+
+    const fromUrl = saveConfig({
+      linearWorkspace: "https://linear.app/acme/team/ENG/active",
+      features: { linear: false },
+    });
+    expect(fromUrl.linearWorkspace).toBe("acme");
+    expect(fromUrl.features.linear).toBe(false);
+
+    const fromBare = saveConfig({ linearWorkspace: "  my-org/ " });
+    expect(fromBare.linearWorkspace).toBe("my-org");
+    expect(fromBare.features.linear).toBe(false);
+
+    const cleared = saveConfig({ linearWorkspace: "" });
+    expect(cleared.linearWorkspace).toBeUndefined();
+  });
 });

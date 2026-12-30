@@ -77,6 +77,7 @@ import {
   formatShortPath,
   getArtifactDisplayName,
   getLinearStateTone,
+  resolveLinearIssueUrl,
   getScreenEffort,
   getScreenHarness,
   getScreenModel,
@@ -142,6 +143,7 @@ interface ScreenViewProps {
   theme: "dark" | "light";
   userName?: string;
   features?: UiConfigSnapshot["features"];
+  linearWorkspace?: string;
   pendingSwitchScreen?: ScreenRecord | null;
   onDismissSwitchToast: () => void;
   onNavigate: (path: string) => void;
@@ -247,6 +249,7 @@ export function ScreenView({
   theme,
   userName = "You",
   features,
+  linearWorkspace,
   pendingSwitchScreen,
   onDismissSwitchToast,
   onNavigate,
@@ -1448,10 +1451,12 @@ export function ScreenView({
                     <FilePlus2 className="size-3.5 text-muted-foreground" />
                     <span>Link file or URL…</span>
                   </DropdownMenuItem>
-                  <DropdownMenuItem onClick={() => setLinearPopoverOpen(true)}>
-                    <Ticket className="size-3.5 text-muted-foreground" />
-                    <span>Link Linear issue…</span>
-                  </DropdownMenuItem>
+                  {features?.linear !== false && (
+                    <DropdownMenuItem onClick={() => setLinearPopoverOpen(true)}>
+                      <Ticket className="size-3.5 text-muted-foreground" />
+                      <span>Link Linear issue…</span>
+                    </DropdownMenuItem>
+                  )}
                   {(screen.status === "review" ||
                     screen.status === "done" ||
                     Object.values(screen.itemStates ?? {}).some(
@@ -1717,6 +1722,7 @@ export function ScreenView({
             </Popover>
 
             {/* Link Linear Issue Popover */}
+            {features?.linear !== false && (
             <Popover open={linearPopoverOpen} onOpenChange={setLinearPopoverOpen}>
               <PopoverTrigger asChild>
                 <Button
@@ -1777,6 +1783,7 @@ export function ScreenView({
                 </div>
               </PopoverContent>
             </Popover>
+            )}
 
             {/* Timestamp */}
             <div className="ml-auto flex items-center gap-2 text-[11px] text-muted-foreground">
@@ -1997,13 +2004,14 @@ export function ScreenView({
               </span>
               {topLevelLinear.map((issue) => {
                 const label = formatLinearIssueLabel(issue);
+                const issueUrl = resolveLinearIssueUrl(issue, linearWorkspace);
                 const tone = getLinearStateTone(issue.stateType, issue.state);
-                const copyValue = issue.url || label;
+                const copyValue = issueUrl || label;
                 const tooltipText = [
                   label,
                   issue.title,
                   issue.state ? `[${issue.state}]` : undefined,
-                  issue.url,
+                  issueUrl,
                 ]
                   .filter(Boolean)
                   .join(" · ");
@@ -2015,9 +2023,9 @@ export function ScreenView({
                       tone.badge,
                     )}
                   >
-                    {issue.url ? (
+                    {issueUrl ? (
                       <a
-                        href={issue.url}
+                        href={issueUrl}
                         target="_blank"
                         rel="noopener noreferrer"
                         title={tooltipText}
@@ -2587,6 +2595,7 @@ export function ScreenView({
                             if (ownLinear.length === 0) return null;
                             return ownLinear.map((issue) => {
                               const label = formatLinearIssueLabel(issue);
+                              const issueUrl = resolveLinearIssueUrl(issue, linearWorkspace);
                               const tone = getLinearStateTone(issue.stateType, issue.state);
                               const tooltip = [
                                 issue.parentIdentifier
@@ -2595,7 +2604,7 @@ export function ScreenView({
                                 label,
                                 issue.title,
                                 issue.state ? `[${issue.state}]` : undefined,
-                                issue.url,
+                                issueUrl,
                               ]
                                 .filter(Boolean)
                                 .join(" · ");
@@ -2619,10 +2628,10 @@ export function ScreenView({
                                   )}
                                 </>
                               );
-                              return issue.url ? (
+                              return issueUrl ? (
                                 <a
                                   key={issue.id}
-                                  href={issue.url}
+                                  href={issueUrl}
                                   target="_blank"
                                   rel="noopener noreferrer"
                                   onClick={(e) => e.stopPropagation()}

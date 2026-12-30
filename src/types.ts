@@ -477,6 +477,7 @@ export interface UiConfigSnapshot {
   port: number;
   standaloneQA: boolean;
   openBehavior: "ask" | "always" | "manual";
+  linearWorkspace?: string;
   features: {
     reviewStage: boolean;
     aiReviewDrawer: boolean;
@@ -484,6 +485,7 @@ export interface UiConfigSnapshot {
     createSkillDrawer: boolean;
     sweepDone: boolean;
     liveAgents: boolean;
+    linear: boolean;
   };
   views: {
     hidden: string[];

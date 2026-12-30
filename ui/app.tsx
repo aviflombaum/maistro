@@ -64,6 +64,7 @@ const DEFAULT_UI_CONFIG: UiConfigSnapshot = {
     createSkillDrawer: false,
     sweepDone: true,
     liveAgents: true,
+    linear: true,
   },
   views: {
     hidden: ["starred", "queued", "waiting", "filed", "stale"],
@@ -855,6 +856,7 @@ function App() {
                   theme={theme}
                   userName={userName}
                   features={uiConfig.features}
+                  linearWorkspace={uiConfig.linearWorkspace}
                   pendingSwitchScreen={pendingSwitchScreen}
                   onDismissSwitchToast={() => setPendingSwitchScreen(null)}
                   onNavigate={navigate}

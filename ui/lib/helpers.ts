@@ -215,6 +215,19 @@ export function formatLinearIssueLabel(
   return "Linear";
 }
 
+export function resolveLinearIssueUrl(
+  issue: Pick<LinearIssueRef, "identifier" | "url">,
+  linearWorkspace?: string,
+): string | undefined {
+  if (issue.url?.trim()) return issue.url.trim();
+  const slug = linearWorkspace?.trim().replace(/^\/+|\/+$/g, "");
+  const id = issue.identifier?.trim();
+  if (slug && id) {
+    return `https://linear.app/${slug}/issue/${id}`;
+  }
+  return undefined;
+}
+
 export const STATUS_META: Record<
   ScreenStatus,
   { label: string; dotClass: string; badgeClass: string }

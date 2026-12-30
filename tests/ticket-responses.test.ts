@@ -3,6 +3,7 @@ import {
   canEditResponses,
   formatLinearIssueLabel,
   getLinearStateTone,
+  resolveLinearIssueUrl,
   STATUS_META,
 } from "../ui/lib/helpers.ts";
 
@@ -37,4 +38,15 @@ test("Linear UI helpers format labels and map state tones", () => {
   expect(getLinearStateTone(undefined, "In Review").dot).toContain("amber");
   expect(getLinearStateTone("canceled").dot).toContain("rose");
   expect(getLinearStateTone("backlog").dot).toContain("slate");
+
+  expect(resolveLinearIssueUrl({ identifier: "ENG-870" }, "acme")).toBe(
+    "https://linear.app/acme/issue/ENG-870",
+  );
+  expect(
+    resolveLinearIssueUrl(
+      { identifier: "ENG-870", url: "https://linear.app/other/issue/ENG-870/slug" },
+      "acme",
+    ),
+  ).toBe("https://linear.app/other/issue/ENG-870/slug");
+  expect(resolveLinearIssueUrl({ identifier: "ENG-870" })).toBeUndefined();
 });

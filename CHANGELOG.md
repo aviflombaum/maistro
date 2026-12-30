@@ -8,7 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
-- **First-class Linear issues & sub-issues:** Attach Linear tickets to whole screens (`spec.linearIssues`, `maistro linear add <screenId> <urlOrKey>`) and sub-issues to individual tasks/blocks (`block.linearIssue`, `block.linearIssues`, `--block <itemId>`, `--parent <KEY>`). Screen-level issues render as state-colored pills in the header strip (with a **Link Linear** popover), sub-issues render inline on their block rows, `ScreenList` shows Linear key badges, and FTS5 / `⌘K` search, Markdown exports, and dispatched agent prompts include linked Linear issues.
+- **First-class Linear issues & sub-issues:** Attach Linear tickets to whole screens (`spec.linearIssues`, `maistro linear add <screenId> <urlOrKey>`) and sub-issues to individual tasks/blocks (`block.linearIssue`, `block.linearIssues`, `--block <itemId>`, `--parent <KEY>`). Screen-level issues render as state-colored pills in the header strip (with a **Link Linear** popover), sub-issues render inline on their block rows, `ScreenList` shows Linear key badges, and FTS5 / `⌘K` search, Markdown exports, and dispatched agent prompts include linked Linear issues. See [docs/linear.md](docs/linear.md).
+- **Linear Settings (`⌘,`):** Added a **Linear Issues** feature toggle (`features.linear`) to hide Linear linking controls when unused, plus an optional **Linear Workspace Slug** (`linearWorkspace`) that automatically turns bare keys like `ENG-870` into clickable `https://linear.app/<slug>/issue/ENG-870` links.
 - **One-click Reopen in Ready for Review banner:** Screens in `review` now include a **Reopen** button next to **Approve & Complete** so prematurely reviewed tickets can be flipped back to Open immediately.
 
 ### Fixed

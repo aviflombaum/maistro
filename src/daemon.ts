@@ -979,6 +979,7 @@ function formatExecutePrompt(screen: ScreenRecord, response: ScreenResponse): st
     }
   }
 
+  const cfg = loadConfig();
   if (screen.linearIssues && screen.linearIssues.length > 0) {
     const relevantLinear =
       selected.length > 0
@@ -992,7 +993,12 @@ function formatExecutePrompt(screen: ScreenRecord, response: ScreenResponse): st
             const state = l.state ? ` (${l.state})` : "";
             const parent = l.parentIdentifier ? ` [parent: ${l.parentIdentifier}]` : "";
             const scope = l.blockId ? ` [block: ${blockTitles.get(l.blockId) || l.blockId}]` : "";
-            const url = l.url ? ` ${l.url}` : "";
+            const resolvedUrl =
+              l.url ||
+              (cfg.linearWorkspace && l.identifier
+                ? `https://linear.app/${cfg.linearWorkspace}/issue/${l.identifier}`
+                : undefined);
+            const url = resolvedUrl ? ` ${resolvedUrl}` : "";
             return `- ${l.identifier}${title}${state}${parent}${scope}${url}`;
           })
           .join("\n")}`,
@@ -1006,7 +1012,7 @@ function formatExecutePrompt(screen: ScreenRecord, response: ScreenResponse): st
   }
 
   const itemArgs = selected.length > 0 ? ` ${selected.join(" ")}` : "";
-  const useReviewStage = loadConfig().features.reviewStage;
+  const useReviewStage = cfg.features.reviewStage;
   lines.push("");
   lines.push("When finished, update the stage in mAIstro (attach deliverables via --artifact <absPath>, PRs via --pr <prUrl>, or Linear issues via `maistro linear add <screenId> <urlOrKey> [--block <itemId>]`):");
   if (useReviewStage) {
@@ -1428,6 +1434,11 @@ async function handleFetch(
         if (body.openBehavior === "ask" || body.openBehavior === "always" || body.openBehavior === "manual") {
           patch.openBehavior = body.openBehavior;
         }
+        if (typeof body.linearWorkspace === "string") {
+          patch.linearWorkspace = body.linearWorkspace;
+        } else if (body.linearWorkspace === null) {
+          patch.linearWorkspace = "";
+        }
         if (body.features && typeof body.features === "object" && !Array.isArray(body.features)) {
           const rf = body.features as Record<string, unknown>;
           const feat: MaistroConfig["features"] = {};
@@ -1438,6 +1449,7 @@ async function handleFetch(
             "createSkillDrawer",
             "sweepDone",
             "liveAgents",
+            "linear",
           ] as const) {
             if (typeof rf[key] === "boolean") feat[key] = rf[key];
           }

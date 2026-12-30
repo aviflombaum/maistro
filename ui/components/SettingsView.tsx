@@ -72,6 +72,11 @@ const FEATURE_ITEMS: Array<{
     label: "Live Agents Section",
     description: "Show running terminal agent sessions (Ghostty / Rex / cmux) in the sidebar.",
   },
+  {
+    key: "linear",
+    label: "Linear Issues",
+    description: "Show the Link Linear button and first-class Linear issue / sub-issue pills on tickets.",
+  },
 ];
 
 const VIEW_ITEMS: Array<{ key: string; label: string; core?: boolean; hint: string }> = [
@@ -155,6 +160,7 @@ export function SettingsView({
   const [userNameDraft, setUserNameDraft] = useState(config.userName);
   const [extraDirsDraft, setExtraDirsDraft] = useState(config.extraSkillDirs.join("\n"));
   const [portDraft, setPortDraft] = useState(String(config.port));
+  const [linearWorkspaceDraft, setLinearWorkspaceDraft] = useState(config.linearWorkspace ?? "");
   const [saving, setSaving] = useState(false);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -168,7 +174,8 @@ export function SettingsView({
     setUserNameDraft(config.userName);
     setExtraDirsDraft(config.extraSkillDirs.join("\n"));
     setPortDraft(String(config.port));
-  }, [config.userName, config.extraSkillDirs, config.port]);
+    setLinearWorkspaceDraft(config.linearWorkspace ?? "");
+  }, [config.userName, config.extraSkillDirs, config.port, config.linearWorkspace]);
 
   useEffect(() => {
     let active = true;
@@ -237,6 +244,7 @@ export function SettingsView({
     void applyPatch({
       userName: userNameDraft.trim() || "You",
       extraSkillDirs: dirs,
+      linearWorkspace: linearWorkspaceDraft.trim(),
       ...(Number.isInteger(parsedPort) && parsedPort > 0 && parsedPort <= 65535
         ? { port: parsedPort }
         : {}),
@@ -491,6 +499,27 @@ export function SettingsView({
                   />
                 </div>
               </div>
+
+              {config.features.linear && (
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-foreground">
+                    Linear Workspace Slug (optional)
+                  </label>
+                  <Input
+                    value={linearWorkspaceDraft}
+                    onChange={(e) => setLinearWorkspaceDraft(e.target.value)}
+                    placeholder="acme or https://linear.app/acme"
+                    className="h-8 font-mono text-xs"
+                  />
+                  <p className="mt-1 text-[11px] text-muted-foreground">
+                    Auto-links bare issue keys like <code className="font-mono">ENG-870</code> to{" "}
+                    <code className="font-mono">
+                      https://linear.app/{linearWorkspaceDraft.trim() ? linearWorkspaceDraft.trim().replace(/^https?:\/\/linear\.app\//i, "").replace(/\/.*$/, "") : "<slug>"}/issue/ENG-870
+                    </code>
+                    .
+                  </p>
+                </div>
+              )}
 
               <div>
                 <label className="mb-1 flex items-center gap-1.5 text-xs font-medium text-foreground">
