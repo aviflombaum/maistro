@@ -6,18 +6,25 @@ import {
   ExternalLink,
   FileCode2,
   FileText,
+  Film,
   FolderOpen,
   Globe,
+  Image as ImageIcon,
   Loader2,
   Maximize2,
+  Minimize2,
+  Music,
   RefreshCw,
   Trash2,
   X,
+  ZoomIn,
+  ZoomOut,
 } from "lucide-react";
 import { useCallback, useEffect, useId, useMemo, useState } from "react";
 import type { ArtifactRef } from "../../src/types.ts";
 import { copyToClipboard, formatRelativeTime, getArtifactDisplayName } from "../lib/helpers.ts";
 import { renderMarkdown } from "../lib/markdown.ts";
+import { cn } from "../lib/utils.ts";
 import { openArtifact, readArtifact, type ArtifactReadResult } from "../lib/ws.ts";
 import { Button } from "./ui/button.tsx";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "./ui/dialog.tsx";
@@ -26,6 +33,12 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip.tsx";
 interface ArtifactPreviewDrawerProps {
   artifact: ArtifactRef | null;
   theme: "dark" | "light";
+  width?: number;
+  maximized?: boolean;
+  isResizing?: boolean;
+  onToggleMaximize?: () => void;
+  onResizeStart?: (e: React.PointerEvent<HTMLDivElement>) => void;
+  onResetWidth?: () => void;
   onClose: () => void;
   onRemove?: (artifact: ArtifactRef) => void;
   onToast?: (kind: "success" | "error", message: string) => void;
@@ -162,6 +175,12 @@ function formatBytes(bytes?: number): string {
 export function ArtifactPreviewDrawer({
   artifact,
   theme,
+  width = 520,
+  maximized = false,
+  isResizing = false,
+  onToggleMaximize,
+  onResizeStart,
+  onResetWidth,
   onClose,
   onRemove,
   onToast,
@@ -169,12 +188,26 @@ export function ArtifactPreviewDrawer({
   const [loading, setLoading] = useState(false);
   const [data, setData] = useState<ArtifactReadResult | null>(null);
   const [rawMode, setRawMode] = useState(false);
+  const [imageZoomActual, setImageZoomActual] = useState(false);
   const [copied, setCopied] = useState(false);
 
   const isUrl = artifact ? artifact.kind === "url" || /^https?:\/\//i.test(artifact.path) : false;
   const isMarkdown = artifact
     ? artifact.kind === "markdown" || /\.(md|mdx|markdown)$/i.test(artifact.path)
     : false;
+  const isSvgWithSource = Boolean(
+    artifact &&
+      data?.ok &&
+      data.previewKind === "image" &&
+      typeof data.content === "string" &&
+      (/\.svg$/i.test(artifact.path) || data.mimeType === "image/svg+xml"),
+  );
+  const isImagePreview = Boolean(
+    data?.ok && data.previewKind === "image" && data.rawUrl && !(isSvgWithSource && rawMode),
+  );
+  const isPdfPreview = Boolean(data?.ok && data.previewKind === "pdf" && data.rawUrl);
+  const isVideoPreview = Boolean(data?.ok && data.previewKind === "video" && data.rawUrl);
+  const isAudioPreview = Boolean(data?.ok && data.previewKind === "audio" && data.rawUrl);
 
   const fetchContent = useCallback(async (art: ArtifactRef) => {
     if (art.kind === "url" || /^https?:\/\//i.test(art.path)) {
@@ -194,17 +227,24 @@ export function ArtifactPreviewDrawer({
       return;
     }
     setRawMode(false);
+    setImageZoomActual(false);
     void fetchContent(artifact);
   }, [artifact, fetchContent]);
 
   useEffect(() => {
     if (!artifact) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape") {
+        if (maximized && onToggleMaximize) {
+          onToggleMaximize();
+        } else {
+          onClose();
+        }
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [artifact, onClose]);
+  }, [artifact, maximized, onToggleMaximize, onClose]);
 
   const markdownSegments = useMemo(() => {
     if (!isMarkdown || !data?.ok || !data.content) return [];
@@ -232,19 +272,45 @@ export function ArtifactPreviewDrawer({
     }
   };
 
+  const renderHeaderIcon = () => {
+    if (isUrl) return <Globe className="size-4 shrink-0 text-sky-500" />;
+    if (data?.previewKind === "image") return <ImageIcon className="size-4 shrink-0 text-violet-500" />;
+    if (data?.previewKind === "pdf") return <FileText className="size-4 shrink-0 text-rose-500" />;
+    if (data?.previewKind === "video") return <Film className="size-4 shrink-0 text-amber-500" />;
+    if (data?.previewKind === "audio") return <Music className="size-4 shrink-0 text-indigo-500" />;
+    if (isMarkdown) return <FileText className="size-4 shrink-0 text-emerald-500" />;
+    return <FileCode2 className="size-4 shrink-0 text-muted-foreground" />;
+  };
+
   return (
-    <aside className="flex h-full w-[520px] max-w-[56vw] shrink-0 flex-col border-l border-border bg-background shadow-xl">
+    <aside
+      style={maximized ? undefined : { width: `${width}px` }}
+      className={cn(
+        "relative flex h-full flex-col bg-background shadow-xl",
+        maximized ? "min-w-0 flex-1" : "shrink-0 border-l border-border",
+      )}
+    >
+      {/* Left-edge drag splitter */}
+      {!maximized && onResizeStart && (
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize artifact preview"
+          title="Drag to resize · Double-click to reset"
+          onPointerDown={onResizeStart}
+          onDoubleClick={onResetWidth}
+          className={cn(
+            "absolute inset-y-0 -left-[3px] z-20 w-[5px] cursor-col-resize select-none transition-colors",
+            isResizing ? "bg-primary/60" : "hover:bg-primary/40",
+          )}
+        />
+      )}
+
       {/* Header */}
       <div className="shrink-0 space-y-2 border-b border-border px-4 py-3">
         <div className="flex items-start justify-between gap-2">
           <div className="flex min-w-0 items-center gap-2">
-            {isUrl ? (
-              <Globe className="size-4 shrink-0 text-sky-500" />
-            ) : isMarkdown ? (
-              <FileText className="size-4 shrink-0 text-emerald-500" />
-            ) : (
-              <FileCode2 className="size-4 shrink-0 text-muted-foreground" />
-            )}
+            {renderHeaderIcon()}
             <div className="min-w-0">
               <h3 className="truncate text-sm font-semibold text-foreground">{displayName}</h3>
               <p
@@ -256,15 +322,41 @@ export function ArtifactPreviewDrawer({
             </div>
           </div>
 
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-xs"
-            onClick={onClose}
-            aria-label="Close artifact preview"
-          >
-            <X className="size-3.5" />
-          </Button>
+          <div className="flex shrink-0 items-center gap-0.5">
+            {onToggleMaximize && (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-xs"
+                    onClick={onToggleMaximize}
+                    aria-label={
+                      maximized ? "Restore split layout" : "Expand preview full width"
+                    }
+                  >
+                    {maximized ? (
+                      <Minimize2 className="size-3.5" />
+                    ) : (
+                      <Maximize2 className="size-3.5" />
+                    )}
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent>
+                  {maximized ? "Restore split layout" : "Expand preview full width"}
+                </TooltipContent>
+              </Tooltip>
+            )}
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              onClick={onClose}
+              aria-label="Close artifact preview"
+            >
+              <X className="size-3.5" />
+            </Button>
+          </div>
         </div>
 
         {/* Action bar */}
@@ -304,7 +396,42 @@ export function ArtifactPreviewDrawer({
             Copy Path
           </Button>
 
-          {isMarkdown && data?.ok && !data.binary && (
+          {isImagePreview && (
+            <Button
+              type="button"
+              variant={imageZoomActual ? "secondary" : "outline"}
+              size="xs"
+              className="h-6 gap-1 px-2 text-[11px]"
+              onClick={() => setImageZoomActual((z) => !z)}
+            >
+              {imageZoomActual ? (
+                <>
+                  <ZoomOut className="size-3" />
+                  Fit
+                </>
+              ) : (
+                <>
+                  <ZoomIn className="size-3" />
+                  Zoom In
+                </>
+              )}
+            </Button>
+          )}
+
+          {isSvgWithSource && (
+            <Button
+              type="button"
+              variant={rawMode ? "secondary" : "outline"}
+              size="xs"
+              className="h-6 gap-1 px-2 text-[11px]"
+              onClick={() => setRawMode((r) => !r)}
+            >
+              <Code2 className="size-3" />
+              {rawMode ? "Preview" : "Source"}
+            </Button>
+          )}
+
+          {isMarkdown && data?.ok && !data.binary && !isSvgWithSource && (
             <Button
               type="button"
               variant={rawMode ? "secondary" : "outline"}
@@ -363,7 +490,16 @@ export function ArtifactPreviewDrawer({
       </div>
 
       {/* Body */}
-      <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+      <div
+        className={cn(
+          "min-h-0 flex-1",
+          isPdfPreview
+            ? "flex flex-col overflow-hidden"
+            : isImagePreview || isVideoPreview || isAudioPreview
+              ? "flex overflow-auto p-4"
+              : "overflow-y-auto px-5 py-4",
+        )}
+      >
         {isUrl ? (
           <div className="rounded-lg border border-border bg-muted/30 p-4 text-xs text-muted-foreground space-y-2">
             <p className="font-medium text-foreground">External URL Artifact</p>
@@ -397,7 +533,64 @@ export function ArtifactPreviewDrawer({
               </Button>
             )}
           </div>
-        ) : data.binary ? (
+        ) : isImagePreview && data.rawUrl ? (
+          <div
+            className={cn(
+              "flex min-h-full w-full rounded-lg border border-border/60 bg-muted/30 p-3",
+              imageZoomActual ? "overflow-auto" : "items-center justify-center overflow-hidden",
+            )}
+          >
+            <img
+              src={data.rawUrl}
+              alt={data.filename || displayName}
+              onClick={() => setImageZoomActual((z) => !z)}
+              title={imageZoomActual ? "Click to fit to panel" : "Click to view actual size (100%)"}
+              className={cn(
+                "m-auto rounded-sm select-none",
+                imageZoomActual
+                  ? "max-w-none cursor-zoom-out"
+                  : "max-h-full max-w-full object-contain cursor-zoom-in",
+              )}
+            />
+          </div>
+        ) : isPdfPreview && data.rawUrl ? (
+          <iframe
+            src={data.rawUrl}
+            title={data.filename || displayName}
+            className={cn(
+              "h-full w-full flex-1 border-0 bg-white",
+              isResizing && "pointer-events-none",
+            )}
+          />
+        ) : isVideoPreview && data.rawUrl ? (
+          <div className="flex min-h-full w-full items-center justify-center rounded-lg border border-border/60 bg-muted/30 p-4">
+            <video
+              src={data.rawUrl}
+              controls
+              className="max-h-full max-w-full rounded-md shadow-sm"
+            />
+          </div>
+        ) : isAudioPreview && data.rawUrl ? (
+          <div className="flex min-h-full w-full items-center justify-center p-4">
+            <div className="flex w-full max-w-md flex-col items-center gap-4 rounded-xl border border-border bg-muted/30 p-6 text-center shadow-xs">
+              <div className="flex size-12 items-center justify-center rounded-full border border-border bg-background">
+                <Music className="size-5 text-primary" />
+              </div>
+              <div className="min-w-0 max-w-full space-y-0.5">
+                <p className="truncate text-sm font-medium text-foreground">
+                  {data.filename || displayName}
+                </p>
+                {data.size !== undefined && (
+                  <p className="font-mono text-[11px] text-muted-foreground">
+                    {formatBytes(data.size)}
+                    {data.mimeType ? ` · ${data.mimeType}` : ""}
+                  </p>
+                )}
+              </div>
+              <audio src={data.rawUrl} controls className="w-full max-w-md" />
+            </div>
+          </div>
+        ) : data.binary && !data.previewKind ? (
           <div className="rounded-lg border border-border bg-muted/30 p-4 text-xs text-muted-foreground space-y-2">
             <p className="font-medium text-foreground">Binary file ({formatBytes(data.size)})</p>
             <p>Inline text preview is unavailable for binary files. Use Open or Finder above.</p>

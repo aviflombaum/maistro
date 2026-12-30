@@ -530,10 +530,83 @@ function reconcileWaiterAcksWithLiveAgents(agents: LiveAgentSession[]): boolean 
   return promotedAny;
 }
 
+const resolvedTerminalOverrides = new Map<string, Partial<ScreenProvenance>>();
+
+function normalizeFsPath(p?: string): string {
+  const trimmed = p?.trim() ?? "";
+  if (!trimmed) return "";
+  const stripped = trimmed.replace(/\/+$/, "");
+  return stripped || "/";
+}
+
+function getEffectiveProvenance(screen: ScreenRecord): ScreenProvenance | undefined {
+  const override = resolvedTerminalOverrides.get(screen.id);
+  if (!override) return screen.provenance;
+  return {
+    ...(screen.provenance ?? {}),
+    ...override,
+  };
+}
+
+function rememberResolvedTerminalTarget(
+  screen: ScreenRecord,
+  agent: LiveAgentSession,
+  job?: DispatchJobRecord,
+): void {
+  const provider: TerminalProvider = agent.provider ?? "cmux";
+  const patch: Partial<ScreenProvenance> = {
+    terminal: provider,
+    terminalSurfaceId: agent.surfaceId,
+    terminalWorkspaceId: agent.workspaceId,
+    terminalTabId: undefined,
+    terminalWorkspaceName: agent.workspaceName || screen.provenance?.terminalWorkspaceName,
+    ...(provider === "cmux"
+      ? {
+          cmuxSurfaceId: agent.surfaceId,
+          cmuxWorkspaceId: agent.workspaceId,
+          cmuxWorkspaceName: agent.workspaceName || screen.provenance?.cmuxWorkspaceName,
+        }
+      : {}),
+  };
+  resolvedTerminalOverrides.set(screen.id, patch);
+  if (job) {
+    job.targetSurfaceId = agent.surfaceId;
+    job.targetWorkspaceId = agent.workspaceId;
+  }
+}
+
+function findFallbackLiveAgent(
+  screen: ScreenRecord,
+  liveAgents: LiveAgentSession[],
+  preferredHarness?: string,
+): LiveAgentSession | null {
+  const effectiveProvenance = getEffectiveProvenance(screen);
+  const targetCwd = normalizeFsPath(screen.repoPath || effectiveProvenance?.cwd);
+  if (!targetCwd) return null;
+
+  const harness = (preferredHarness || effectiveProvenance?.harness || "").trim().toLowerCase();
+  const matches = liveAgents.filter((agent) => {
+    if (!agent.surfaceId) return false;
+    if (normalizeFsPath(agent.cwd) !== targetCwd) return false;
+    if (harness && (agent.agent || "").trim().toLowerCase() !== harness) return false;
+    return true;
+  });
+
+  if (matches.length === 1) return matches[0]!;
+  if (matches.length > 1) {
+    const preferredProvider = effectiveProvenance?.terminal;
+    if (preferredProvider) {
+      const providerMatches = matches.filter((a) => (a.provider ?? "cmux") === preferredProvider);
+      if (providerMatches.length === 1) return providerMatches[0]!;
+    }
+  }
+  return null;
+}
+
 function attachWaiterStatus(screen: ScreenRecord): ScreenRecord {
   // A reconnect or unrelated state snapshot may precede the next SQLite checkpoint.
   for (const reply of liveReplies.values()) screen = withReply(screen, reply);
-  let provenance = screen.provenance;
+  let provenance = getEffectiveProvenance(screen);
   if (provenance) {
     const cmuxWsId = provenance.cmuxWorkspaceId;
     const resolvedCmuxName = cmuxWsId
@@ -606,15 +679,78 @@ async function wakeJobViaCmux(
     return { dispatched: "queued" };
   }
 
-  const terminalTarget = resolveScreenTerminalTarget(screen.provenance);
+  const effectiveProvenance = getEffectiveProvenance(screen);
+  const terminalTarget = resolveScreenTerminalTarget(effectiveProvenance);
+  const hasOverride = resolvedTerminalOverrides.has(screen.id);
+
+  const markNonCmuxDispatched = (
+    dispatchedProvider: TerminalProvider,
+    dispatchedSurfaceId: string,
+  ): { dispatched: TerminalProvider; target: string } => {
+    store.updateDispatchJob(job.id, {
+      status: "poked",
+      dispatchedVia: dispatchedProvider,
+      leaseExpiresAt: null,
+      incrementAttempts: true,
+      lastError: null,
+    });
+    if (job.itemIds.length > 0 && job.kind === "execute") {
+      const now = Date.now();
+      const itemStates: Record<
+        string,
+        { state: "running"; dispatched: TerminalProvider; updatedAt: number }
+      > = {};
+      for (const itemId of job.itemIds) {
+        itemStates[itemId] = { state: "running", dispatched: dispatchedProvider, updatedAt: now };
+      }
+      store.updateScreen(job.screenId, { itemStates });
+    }
+    return { dispatched: dispatchedProvider, target: dispatchedSurfaceId };
+  };
+
+  const tryNonCmuxFallback = (
+    liveAgents: LiveAgentSession[],
+  ): { dispatched: TerminalProvider; target: string } | null => {
+    const fallback = findFallbackLiveAgent(
+      screen,
+      liveAgents,
+      job.targetHarness || effectiveProvenance?.harness,
+    );
+    if (!fallback || !fallback.surfaceId || !fallback.provider || fallback.provider === "cmux") {
+      return null;
+    }
+    if (!isTerminalProviderAvailable(fallback.provider)) {
+      return null;
+    }
+    const wakePayload = buildOneLineClaimPoke(job.id, job.screenId, job.kind);
+    const fallbackRes = dispatchTerminalPrompt({
+      provider: fallback.provider,
+      workspaceId: fallback.workspaceId,
+      surfaceId: fallback.surfaceId,
+      harness: job.targetHarness || effectiveProvenance?.harness || fallback.agent,
+      prompt: wakePayload,
+    });
+    if (!fallbackRes.ok) {
+      return null;
+    }
+    rememberResolvedTerminalTarget(screen, fallback, job);
+    return markNonCmuxDispatched(fallback.provider, fallback.surfaceId);
+  };
 
   // Unified non-cmux terminal adapter dispatch path (Ghostty, Rex — atomic 1-line `maistro claim <jobId>` wake poke)
   if (terminalTarget && terminalTarget.provider !== "cmux") {
     const provider = terminalTarget.provider;
     const providerLabel = getTerminalDisplayName(provider);
-    const surfaceId = job.targetSurfaceId || terminalTarget.surfaceId;
-    const workspaceId = job.targetWorkspaceId || terminalTarget.workspaceId;
+    const surfaceId = hasOverride
+      ? terminalTarget.surfaceId || job.targetSurfaceId
+      : job.targetSurfaceId || terminalTarget.surfaceId;
+    const workspaceId = hasOverride
+      ? terminalTarget.workspaceId || job.targetWorkspaceId
+      : job.targetWorkspaceId || terminalTarget.workspaceId;
     if (!surfaceId || !isTerminalProviderAvailable(provider)) {
+      const liveAgents = await pollCmuxLiveAgents();
+      const fallbackDispatched = tryNonCmuxFallback(liveAgents);
+      if (fallbackDispatched) return fallbackDispatched;
       store.updateDispatchJob(job.id, {
         status: "queued",
         dispatchedVia: "queued",
@@ -650,31 +786,26 @@ async function wakeJobViaCmux(
       };
     }
 
+    if (!liveOnSurface && !knownSurfaces?.has(surfaceId)) {
+      const fallbackDispatched = tryNonCmuxFallback(liveAgents);
+      if (fallbackDispatched) return fallbackDispatched;
+    }
+
     const wakePayload = buildOneLineClaimPoke(job.id, job.screenId, job.kind);
     const res = dispatchTerminalPrompt({
       provider,
       workspaceId,
       surfaceId,
-      harness: job.targetHarness || screen.provenance?.harness,
+      harness: job.targetHarness || effectiveProvenance?.harness,
       prompt: wakePayload,
     });
     if (res.ok) {
-      store.updateDispatchJob(job.id, {
-        status: "poked",
-        dispatchedVia: provider,
-        leaseExpiresAt: null,
-        incrementAttempts: true,
-        lastError: null,
-      });
-      if (job.itemIds.length > 0 && job.kind === "execute") {
-        const now = Date.now();
-        const itemStates: Record<string, { state: "running"; dispatched: TerminalProvider; updatedAt: number }> = {};
-        for (const itemId of job.itemIds) {
-          itemStates[itemId] = { state: "running", dispatched: provider, updatedAt: now };
-        }
-        store.updateScreen(job.screenId, { itemStates });
-      }
-      return { dispatched: provider, target: surfaceId };
+      return markNonCmuxDispatched(provider, surfaceId);
+    }
+
+    if (/not found/i.test(res.error || "")) {
+      const fallbackDispatched = tryNonCmuxFallback(liveAgents);
+      if (fallbackDispatched) return fallbackDispatched;
     }
 
     const summary = `${providerLabel} dispatch unavailable (${res.error || "failed"})`;
@@ -697,11 +828,14 @@ async function wakeJobViaCmux(
     return { dispatched: "queued", target: surfaceId, warning };
   }
 
-  const cmuxSurfaceId = job.targetSurfaceId || screen.provenance?.cmuxSurfaceId?.trim();
-  const cmuxWorkspaceId = job.targetWorkspaceId || screen.provenance?.cmuxWorkspaceId?.trim();
+  const cmuxSurfaceId = job.targetSurfaceId || effectiveProvenance?.cmuxSurfaceId?.trim();
+  const cmuxWorkspaceId = job.targetWorkspaceId || effectiveProvenance?.cmuxWorkspaceId?.trim();
   const cmuxTarget = cmuxSurfaceId || cmuxWorkspaceId;
   const cmuxBin = getCmuxBin();
   if (!cmuxTarget || !cmuxBin) {
+    const liveAgents = await pollCmuxLiveAgents();
+    const fallbackDispatched = tryNonCmuxFallback(liveAgents);
+    if (fallbackDispatched) return fallbackDispatched;
     store.updateDispatchJob(job.id, {
       status: "queued",
       dispatchedVia: "queued",
@@ -2334,21 +2468,101 @@ async function handleFetch(
         if (!screen) {
           return Response.json({ ok: false, error: "Screen not found" }, { status: 404 });
         }
-        const target = resolveScreenTerminalTarget(screen.provenance);
-        if (!target) {
+        const effectiveProvenance = getEffectiveProvenance(screen);
+        const target = resolveScreenTerminalTarget(effectiveProvenance);
+        let primaryError: string | undefined;
+        let primaryCommand: string | undefined;
+        if (target) {
+          const res = focusTerminalTarget(target);
+          if (res.ok) {
+            return Response.json({ ok: true, provider: target.provider });
+          }
+          primaryError = res.error;
+          primaryCommand = res.command;
+        }
+
+        const liveAgents = await pollCmuxLiveAgents();
+        const fallback = findFallbackLiveAgent(screen, liveAgents);
+        if (fallback && fallback.surfaceId) {
+          const fallbackProvider: TerminalProvider = fallback.provider ?? "cmux";
+          const fallbackRes = focusTerminalTarget({
+            provider: fallbackProvider,
+            workspaceId: fallback.workspaceId,
+            surfaceId: fallback.surfaceId,
+          });
+          if (fallbackRes.ok) {
+            rememberResolvedTerminalTarget(screen, fallback);
+            broadcastState();
+            return Response.json({ ok: true, provider: fallbackProvider, fallback: true });
+          }
+          primaryError = primaryError || fallbackRes.error;
+          primaryCommand = primaryCommand || fallbackRes.command;
+        }
+
+        return Response.json(
+          {
+            ok: false,
+            error: primaryError || "Screen has no terminal workspace or pane provenance",
+            ...(primaryCommand ? { command: primaryCommand } : {}),
+          },
+          { status: 400 },
+        );
+      }
+
+      if (req.method === "GET" && pathname === "/api/artifacts/raw") {
+        const rawPath = (url.searchParams.get("path") || "").trim();
+        if (!rawPath) {
+          return Response.json({ ok: false, error: "Missing path query parameter" }, { status: 400 });
+        }
+        const expanded = rawPath === "~" ? homedir() : rawPath.startsWith("~/") ? join(homedir(), rawPath.slice(2)) : rawPath;
+        if (!existsSync(expanded)) {
+          return Response.json({ ok: false, error: "File not found on disk", path: expanded }, { status: 404 });
+        }
+        try {
+          const st = statSync(expanded);
+          if (!st.isFile()) {
+            return Response.json({ ok: false, error: "Path is a directory, not a file", path: expanded }, { status: 400 });
+          }
+          const ext = expanded.split(".").pop()?.toLowerCase() ?? "";
+          const mediaMap: Record<string, { previewKind: "image" | "pdf" | "video" | "audio"; mimeType: string }> = {
+            png: { previewKind: "image", mimeType: "image/png" },
+            jpg: { previewKind: "image", mimeType: "image/jpeg" },
+            jpeg: { previewKind: "image", mimeType: "image/jpeg" },
+            webp: { previewKind: "image", mimeType: "image/webp" },
+            gif: { previewKind: "image", mimeType: "image/gif" },
+            svg: { previewKind: "image", mimeType: "image/svg+xml" },
+            avif: { previewKind: "image", mimeType: "image/avif" },
+            bmp: { previewKind: "image", mimeType: "image/bmp" },
+            ico: { previewKind: "image", mimeType: "image/x-icon" },
+            pdf: { previewKind: "pdf", mimeType: "application/pdf" },
+            mp4: { previewKind: "video", mimeType: "video/mp4" },
+            webm: { previewKind: "video", mimeType: "video/webm" },
+            mov: { previewKind: "video", mimeType: "video/quicktime" },
+            mp3: { previewKind: "audio", mimeType: "audio/mpeg" },
+            wav: { previewKind: "audio", mimeType: "audio/wav" },
+            m4a: { previewKind: "audio", mimeType: "audio/mp4" },
+            ogg: { previewKind: "audio", mimeType: "audio/ogg" },
+          };
+          const media = mediaMap[ext];
+          if (!media) {
+            return Response.json({ ok: false, error: "Unsupported media type for inline preview" }, { status: 415 });
+          }
+          const headers: Record<string, string> = {
+            "Content-Type": media.mimeType,
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+            "Content-Disposition": `inline; filename="${basename(expanded).replace(/"/g, "")}"`,
+          };
+          if (ext === "svg") {
+            headers["Content-Security-Policy"] = "sandbox";
+          }
+          return new Response(Bun.file(expanded), { status: 200, headers });
+        } catch (err) {
           return Response.json(
-            { ok: false, error: "Screen has no terminal workspace or pane provenance" },
-            { status: 400 },
+            { ok: false, error: err instanceof Error ? err.message : "Failed to stream file" },
+            { status: 500 },
           );
         }
-        const res = focusTerminalTarget(target);
-        if (!res.ok) {
-          return Response.json(
-            { ok: false, error: res.error, ...(res.command ? { command: res.command } : {}) },
-            { status: 400 },
-          );
-        }
-        return Response.json({ ok: true, provider: target.provider });
       }
 
       if (req.method === "GET" && pathname === "/api/artifacts/read") {
@@ -2365,6 +2579,34 @@ async function handleFetch(
           if (!st.isFile()) {
             return Response.json({ ok: false, error: "Path is a directory, not a file", path: expanded }, { status: 400 });
           }
+          const ext = expanded.split(".").pop()?.toLowerCase() ?? "";
+          const mediaMap: Record<string, { previewKind: "image" | "pdf" | "video" | "audio"; mimeType: string }> = {
+            png: { previewKind: "image", mimeType: "image/png" },
+            jpg: { previewKind: "image", mimeType: "image/jpeg" },
+            jpeg: { previewKind: "image", mimeType: "image/jpeg" },
+            webp: { previewKind: "image", mimeType: "image/webp" },
+            gif: { previewKind: "image", mimeType: "image/gif" },
+            svg: { previewKind: "image", mimeType: "image/svg+xml" },
+            avif: { previewKind: "image", mimeType: "image/avif" },
+            bmp: { previewKind: "image", mimeType: "image/bmp" },
+            ico: { previewKind: "image", mimeType: "image/x-icon" },
+            pdf: { previewKind: "pdf", mimeType: "application/pdf" },
+            mp4: { previewKind: "video", mimeType: "video/mp4" },
+            webm: { previewKind: "video", mimeType: "video/webm" },
+            mov: { previewKind: "video", mimeType: "video/quicktime" },
+            mp3: { previewKind: "audio", mimeType: "audio/mpeg" },
+            wav: { previewKind: "audio", mimeType: "audio/wav" },
+            m4a: { previewKind: "audio", mimeType: "audio/mp4" },
+            ogg: { previewKind: "audio", mimeType: "audio/ogg" },
+          };
+          const media = mediaMap[ext];
+          const mediaFields = media
+            ? {
+                previewKind: media.previewKind,
+                mimeType: media.mimeType,
+                rawUrl: `/api/artifacts/raw?path=${encodeURIComponent(expanded)}&v=${Math.trunc(st.mtimeMs)}`,
+              }
+            : {};
           const MAX_PREVIEW_BYTES = 512 * 1024;
           const truncated = st.size > MAX_PREVIEW_BYTES;
           const sliceLen = Math.min(st.size, MAX_PREVIEW_BYTES);
@@ -2382,6 +2624,7 @@ async function handleFetch(
               binary: true,
               truncated: false,
               content: "",
+              ...mediaFields,
             });
           }
           return Response.json({
@@ -2393,6 +2636,7 @@ async function handleFetch(
             binary: false,
             truncated,
             content: slice.toString("utf8"),
+            ...mediaFields,
           });
         } catch (err) {
           return Response.json(

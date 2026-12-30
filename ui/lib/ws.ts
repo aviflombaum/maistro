@@ -192,6 +192,9 @@ export interface ArtifactReadResult {
   binary?: boolean;
   truncated?: boolean;
   content?: string;
+  previewKind?: "image" | "pdf" | "video" | "audio";
+  mimeType?: string;
+  rawUrl?: string;
   error?: string;
 }
 

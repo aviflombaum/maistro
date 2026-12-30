@@ -208,6 +208,98 @@ export function mapRexProgramStatusLifecycle(
   return "running";
 }
 
+export type RexProvenanceResolution =
+  | { matched: LiveAgentSession; replacedStale: boolean }
+  | { keepEnv: true }
+  | { staleDrop: true };
+
+function normalizeFsPath(p?: string): string {
+  const trimmed = p?.trim() ?? "";
+  if (!trimmed) return "";
+  const stripped = trimmed.replace(/\/+$/, "");
+  return stripped || "/";
+}
+
+function detectEnvHarness(): string | undefined {
+  const explicit = process.env.CMUX_AGENT_LAUNCH_KIND?.trim();
+  if (explicit) return explicit.toLowerCase();
+  if (process.env.ANTIGRAVITY_AGENT) return "antigravity";
+  if (process.env.CLAUDECODE) return "claude";
+  if (process.env.CODEX_THREAD_ID || process.env.CODEX_SANDBOX) return "codex";
+  return undefined;
+}
+
+export function resolveLiveRexBlockForProvenance(opts: {
+  envBlockId?: string;
+  cwd: string;
+  harness?: string;
+  liveAgents: LiveAgentSession[];
+  knownBlockIds?: Set<string>;
+}): RexProvenanceResolution {
+  const envBlockId = opts.envBlockId?.trim() || undefined;
+  const normCwd = normalizeFsPath(opts.cwd);
+  const normHarness = opts.harness?.trim().toLowerCase() || undefined;
+  const rexAgents = opts.liveAgents.filter((a) => !a.provider || a.provider === "rex");
+  const hasKnownBlocks = Boolean(opts.knownBlockIds && opts.knownBlockIds.size > 0);
+  const envInKnown = Boolean(envBlockId && opts.knownBlockIds?.has(envBlockId));
+  const envLiveAgent = envBlockId ? rexAgents.find((a) => a.surfaceId === envBlockId) : undefined;
+
+  const findUniqueCwdMatch = (harnessFilter?: string): LiveAgentSession | null => {
+    if (!normCwd) return null;
+    const matches = rexAgents.filter((a) => {
+      if (!a.surfaceId) return false;
+      if (normalizeFsPath(a.cwd) !== normCwd) return false;
+      if (harnessFilter && (a.agent || "").trim().toLowerCase() !== harnessFilter) return false;
+      return true;
+    });
+    return matches.length === 1 ? matches[0]! : null;
+  };
+
+  if (normHarness === "codex") {
+    if (envLiveAgent) {
+      const sameCwd = Boolean(normCwd && normalizeFsPath(envLiveAgent.cwd) === normCwd);
+      const sameHarness = (envLiveAgent.agent || "").trim().toLowerCase() === "codex";
+      if (sameCwd && sameHarness) {
+        return { keepEnv: true };
+      }
+      const match = findUniqueCwdMatch("codex");
+      if (match) {
+        return { matched: match, replacedStale: true };
+      }
+      return { staleDrop: true };
+    }
+
+    const match = findUniqueCwdMatch("codex");
+    if (match) {
+      return { matched: match, replacedStale: Boolean(envBlockId) };
+    }
+    if (envBlockId && hasKnownBlocks && !envInKnown) {
+      return { staleDrop: true };
+    }
+    return envBlockId ? { keepEnv: true } : { staleDrop: true };
+  }
+
+  if (envBlockId) {
+    if (envLiveAgent) {
+      return { keepEnv: true };
+    }
+    if (hasKnownBlocks && !envInKnown) {
+      const match = findUniqueCwdMatch(normHarness);
+      if (match) {
+        return { matched: match, replacedStale: true };
+      }
+      return { staleDrop: true };
+    }
+    return { keepEnv: true };
+  }
+
+  const match = findUniqueCwdMatch(normHarness);
+  if (match) {
+    return { matched: match, replacedStale: false };
+  }
+  return { staleDrop: true };
+}
+
 export function detectRexProvenance(cwd: string): Partial<ScreenProvenance> | null {
   const blockEnv = process.env.REX_BLOCK?.trim();
   const isRex = Boolean(blockEnv) || process.env.TERM_PROGRAM?.toLowerCase() === "rex";
@@ -217,6 +309,7 @@ export function detectRexProvenance(cwd: string): Partial<ScreenProvenance> | nu
   let windowId: string | undefined;
   let blockId = blockEnv;
   let sessionLabel: string | undefined;
+  let matchedWorkspaceName: string | undefined;
 
   if (isRexRunning()) {
     const whoRes = runRex(["whoami", "--json"], { timeoutMs: 1500 });
@@ -229,16 +322,49 @@ export function detectRexProvenance(cwd: string): Partial<ScreenProvenance> | nu
       blockId = who.block_id?.trim() || blockId;
     }
 
-    if (sessionId) {
-      const lsRes = runRex(["ls", "--json"], { timeoutMs: 1500 });
-      const ls = lsRes.ok
-        ? parseJson<{ sessions?: Array<{ session_id?: string; label?: string }> }>(lsRes.stdout)
-        : null;
-      sessionLabel = ls?.sessions?.find((s) => s.session_id === sessionId)?.label?.trim();
+    let inspectedLive: ReturnType<typeof inspectRexLiveState> | null = null;
+    if (blockEnv || blockId) {
+      try {
+        inspectedLive = inspectRexLiveState(new Map());
+        const resolution = resolveLiveRexBlockForProvenance({
+          envBlockId: blockId,
+          cwd,
+          harness: detectEnvHarness(),
+          liveAgents: inspectedLive.agents,
+          knownBlockIds: inspectedLive.knownSurfaceIds,
+        });
+        if ("matched" in resolution) {
+          blockId = resolution.matched.surfaceId;
+          sessionId = resolution.matched.workspaceId || sessionId;
+          windowId =
+            (blockId ? inspectedLive.windowIdsBySurface.get(blockId) : undefined) ||
+            (resolution.replacedStale ? undefined : windowId);
+          matchedWorkspaceName = resolution.matched.workspaceName;
+        } else if ("staleDrop" in resolution) {
+          blockId = undefined;
+          sessionId = undefined;
+          windowId = undefined;
+        }
+      } catch {
+        // Fail-safe: keep whatever whoami/env gave us if Rex CLI inspection fails.
+      }
+    }
+
+    if (sessionId && !matchedWorkspaceName) {
+      const fromLive = inspectedLive?.workspaceNames.get(sessionId);
+      if (fromLive) {
+        sessionLabel = fromLive;
+      } else {
+        const lsRes = runRex(["ls", "--json"], { timeoutMs: 1500 });
+        const ls = lsRes.ok
+          ? parseJson<{ sessions?: Array<{ session_id?: string; label?: string }> }>(lsRes.stdout)
+          : null;
+        sessionLabel = ls?.sessions?.find((s) => s.session_id === sessionId)?.label?.trim();
+      }
     }
   }
 
-  const workspaceName = deriveRexWorkspaceName({ sessionLabel, cwd });
+  const workspaceName = matchedWorkspaceName || deriveRexWorkspaceName({ sessionLabel, cwd });
 
   return {
     terminal: "rex",
@@ -271,25 +397,27 @@ interface RexSessionInspect {
   }>;
 }
 
-export function pollRexLiveAgents(firstSeenMap: Map<string, number>): {
+function inspectRexLiveState(firstSeenMap: Map<string, number>): {
   agents: LiveAgentSession[];
   workspaceNames: Map<string, string>;
   knownSurfaceIds: Set<string>;
+  windowIdsBySurface: Map<string, string>;
 } {
   const workspaceNames = new Map<string, string>();
   const knownSurfaceIds = new Set<string>();
+  const windowIdsBySurface = new Map<string, string>();
   if (!isRexRunning()) {
-    return { agents: [], workspaceNames, knownSurfaceIds };
+    return { agents: [], workspaceNames, knownSurfaceIds, windowIdsBySurface };
   }
 
   const lsRes = runRex(["ls", "--json"], { timeoutMs: 2000 });
   if (!lsRes.ok) {
-    return { agents: [], workspaceNames, knownSurfaceIds };
+    return { agents: [], workspaceNames, knownSurfaceIds, windowIdsBySurface };
   }
   const lsParsed = parseJson<{ sessions?: Array<{ session_id?: string; label?: string }> }>(lsRes.stdout);
   const sessions = lsParsed?.sessions ?? [];
   if (sessions.length === 0) {
-    return { agents: [], workspaceNames, knownSurfaceIds };
+    return { agents: [], workspaceNames, knownSurfaceIds, windowIdsBySurface };
   }
 
   const agents: LiveAgentSession[] = [];
@@ -322,6 +450,7 @@ export function pollRexLiveAgents(firstSeenMap: Map<string, number>): {
           if (!blockId || block.creator_name !== "com.superlogical.terminal") continue;
 
           knownSurfaceIds.add(blockId);
+          if (windowId) windowIdsBySurface.set(blockId, windowId);
 
           const procRes = runRex(["block", "call", "-b", blockId, "process", "{}"], { timeoutMs: 1500 });
           const proc = procRes.ok ? parseJson<RexProcessInfo>(procRes.stdout) : null;
@@ -388,6 +517,15 @@ export function pollRexLiveAgents(firstSeenMap: Map<string, number>): {
     }
   }
 
+  return { agents, workspaceNames, knownSurfaceIds, windowIdsBySurface };
+}
+
+export function pollRexLiveAgents(firstSeenMap: Map<string, number>): {
+  agents: LiveAgentSession[];
+  workspaceNames: Map<string, string>;
+  knownSurfaceIds: Set<string>;
+} {
+  const { agents, workspaceNames, knownSurfaceIds } = inspectRexLiveState(firstSeenMap);
   return { agents, workspaceNames, knownSurfaceIds };
 }
 

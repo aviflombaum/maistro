@@ -26,7 +26,9 @@ import {
   Info,
   Link2,
   ListTodo,
+  Maximize2,
   MessageSquare,
+  Minimize2,
   MoreHorizontal,
   Pencil,
   Play,
@@ -44,7 +46,7 @@ import {
   X,
   Zap,
 } from "lucide-react";
-import { Component, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { Component, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   ArtifactRef,
   AttachmentRef,
@@ -145,6 +147,9 @@ interface ScreenViewProps {
   features?: UiConfigSnapshot["features"];
   linearWorkspace?: string;
   pendingSwitchScreen?: ScreenRecord | null;
+  expandedPane?: null | "ticket" | "artifact";
+  onExpandedPaneChange?: (pane: null | "ticket" | "artifact") => void;
+  isParentResizing?: boolean;
   onDismissSwitchToast: () => void;
   onNavigate: (path: string) => void;
   onSubmitAnswer: (screenId: string, response: ScreenResponse) => boolean;
@@ -156,6 +161,22 @@ interface ScreenViewProps {
 interface ActionToast {
   kind: "success" | "error";
   message: string;
+}
+
+const ARTIFACT_WIDTH_KEY = "maistro.artifactWidth";
+const DEFAULT_ARTIFACT_WIDTH = 520;
+const MIN_ARTIFACT_WIDTH = 320;
+
+function getInitialArtifactWidth(): number {
+  try {
+    const raw = Number(localStorage.getItem(ARTIFACT_WIDTH_KEY));
+    if (Number.isFinite(raw) && raw >= MIN_ARTIFACT_WIDTH) {
+      return Math.round(raw);
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return DEFAULT_ARTIFACT_WIDTH;
 }
 
 const ALL_STATUSES: ScreenStatus[] = [
@@ -251,6 +272,9 @@ export function ScreenView({
   features,
   linearWorkspace,
   pendingSwitchScreen,
+  expandedPane = null,
+  onExpandedPaneChange,
+  isParentResizing = false,
   onDismissSwitchToast,
   onNavigate,
   onSubmitAnswer,
@@ -301,6 +325,11 @@ export function ScreenView({
 
   // Linked artifacts state
   const [previewArtifact, setPreviewArtifact] = useState<ArtifactRef | null>(null);
+  const [artifactWidth, setArtifactWidth] = useState<number>(getInitialArtifactWidth);
+  const [isResizingArtifact, setIsResizingArtifact] = useState(false);
+  const [containerWidth, setContainerWidth] = useState(0);
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const artifactResizeCleanupRef = useRef<(() => void) | null>(null);
   const [artifactPopoverOpen, setArtifactPopoverOpen] = useState(false);
   const [artifactPathInput, setArtifactPathInput] = useState("");
   const [artifactTitleInput, setArtifactTitleInput] = useState("");
@@ -334,12 +363,112 @@ export function ScreenView({
     }, 3200);
   };
 
-  // Sync title & notes when screen changes
+  // Sync title when screen or title changes
   useEffect(() => {
     setEditingTitle(false);
-    setPreviewArtifact(null);
     setTitleDraft(getScreenTitle(screen));
   }, [screen.id, screen.title, screen.spec.title]);
+
+  // Reset artifact preview when switching to a different screen
+  useEffect(() => {
+    setPreviewArtifact(null);
+    if (expandedPane === "artifact") {
+      onExpandedPaneChange?.(null);
+    }
+  }, [screen.id]);
+
+  // Persist artifact drawer width
+  useEffect(() => {
+    try {
+      localStorage.setItem(ARTIFACT_WIDTH_KEY, String(artifactWidth));
+    } catch {
+      // Ignore
+    }
+  }, [artifactWidth]);
+
+  // Observe ScreenView container width so artifact drawer clamps gracefully on narrow windows
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const update = () => setContainerWidth(el.clientWidth);
+    update();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      artifactResizeCleanupRef.current?.();
+    };
+  }, []);
+
+  const getArtifactBounds = useCallback((cw: number) => {
+    if (cw <= 0) return { min: MIN_ARTIFACT_WIDTH, max: DEFAULT_ARTIFACT_WIDTH };
+    const maxByRatio = Math.floor(cw * 0.78);
+    // Reserve enough space for the ticket pane on narrower windows so the title isn't crushed
+    const maxComfort =
+      cw >= 660
+        ? Math.max(MIN_ARTIFACT_WIDTH, cw - 340)
+        : Math.max(240, Math.floor(cw * 0.55));
+    const max = Math.max(MIN_ARTIFACT_WIDTH, Math.min(maxByRatio, maxComfort));
+    const min = Math.min(MIN_ARTIFACT_WIDTH, max);
+    return { min, max };
+  }, []);
+
+  const clampedArtifactWidth = useMemo(() => {
+    const { min, max } = getArtifactBounds(containerWidth);
+    return Math.max(min, Math.min(max, artifactWidth));
+  }, [artifactWidth, containerWidth, getArtifactBounds]);
+
+  const handleArtifactResizeStart = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      e.preventDefault();
+      artifactResizeCleanupRef.current?.();
+
+      const startX = e.clientX;
+      const startWidth = clampedArtifactWidth;
+      const prevUserSelect = document.body.style.userSelect;
+      const prevCursor = document.body.style.cursor;
+
+      setIsResizingArtifact(true);
+      document.body.style.userSelect = "none";
+      document.body.style.cursor = "col-resize";
+
+      const onMove = (ev: PointerEvent) => {
+        const cw = containerRef.current?.clientWidth ?? containerWidth;
+        const { min, max } = getArtifactBounds(cw);
+        const next = Math.max(min, Math.min(max, Math.round(startWidth + (startX - ev.clientX))));
+        setArtifactWidth(next);
+      };
+
+      const cleanup = () => {
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", cleanup);
+        window.removeEventListener("pointercancel", cleanup);
+        document.body.style.userSelect = prevUserSelect;
+        document.body.style.cursor = prevCursor;
+        setIsResizingArtifact(false);
+        artifactResizeCleanupRef.current = null;
+      };
+
+      artifactResizeCleanupRef.current = cleanup;
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", cleanup);
+      window.addEventListener("pointercancel", cleanup);
+    },
+    [clampedArtifactWidth, containerWidth, getArtifactBounds],
+  );
+
+  const openPreviewArtifact = (art: ArtifactRef | null) => {
+    setPreviewArtifact(art);
+    if (art && expandedPane === "ticket") {
+      onExpandedPaneChange?.(null);
+    } else if (!art && expandedPane === "artifact") {
+      onExpandedPaneChange?.(null);
+    }
+  };
 
   useEffect(() => {
     if (notesTimerRef.current !== null) {
@@ -1238,7 +1367,7 @@ export function ScreenView({
   const handleRemoveArtifact = (art: ArtifactRef) => {
     onUpdateScreen(screen.id, { removeArtifactIds: [art.id] });
     if (previewArtifact?.id === art.id) {
-      setPreviewArtifact(null);
+      openPreviewArtifact(null);
     }
     showToast("success", "Removed artifact link");
   };
@@ -1256,9 +1385,17 @@ export function ScreenView({
     selectedItems.size > 0 ||
     actionableOpenBlocks.length > 0;
 
+  const isTicketMaximized = expandedPane === "ticket";
+  const isArtifactMaximized = expandedPane === "artifact" && previewArtifact !== null;
+
   return (
-    <div className="relative flex h-full flex-1 overflow-hidden bg-background">
-      <div className="relative flex h-full min-w-0 flex-1 flex-col overflow-hidden bg-background">
+    <div ref={containerRef} className="relative flex h-full min-w-0 flex-1 overflow-hidden bg-background">
+      <div
+        className={cn(
+          "relative flex h-full min-w-0 flex-1 flex-col overflow-hidden bg-background",
+          isArtifactMaximized && "hidden",
+        )}
+      >
       {/* Inline Metadata & Provenance Header */}
       <header className="shrink-0 border-b border-border bg-background/95 px-6 py-3 backdrop-blur">
         <div className="space-y-2">
@@ -1496,6 +1633,38 @@ export function ScreenView({
                   </DropdownMenuItem>
                 </DropdownMenuContent>
               </DropdownMenu>
+
+              {onExpandedPaneChange && (
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-sm"
+                      onClick={() =>
+                        onExpandedPaneChange(isTicketMaximized ? null : "ticket")
+                      }
+                      aria-label={
+                        isTicketMaximized
+                          ? "Restore split layout"
+                          : "Expand ticket full width"
+                      }
+                      className="h-8 w-8 text-muted-foreground hover:text-foreground"
+                    >
+                      {isTicketMaximized ? (
+                        <Minimize2 className="size-3.5" />
+                      ) : (
+                        <Maximize2 className="size-3.5" />
+                      )}
+                    </Button>
+                  </TooltipTrigger>
+                  <TooltipContent>
+                    {isTicketMaximized
+                      ? "Restore split layout"
+                      : "Expand ticket full width"}
+                  </TooltipContent>
+                </Tooltip>
+              )}
             </div>
           </div>
 
@@ -1908,7 +2077,7 @@ export function ScreenView({
                       onClick={() =>
                         isUrl
                           ? void handleOpenArtifactExternal(art, false)
-                          : setPreviewArtifact(isActive ? null : art)
+                          : openPreviewArtifact(isActive ? null : art)
                       }
                       title={`${art.path} (click to ${isUrl ? "open" : "preview"})`}
                       className="inline-flex min-w-0 items-center gap-1.5 text-left cursor-pointer"
@@ -3558,13 +3727,25 @@ export function ScreenView({
         onLaunch={(p) => void handleLaunchReview(p)}
       />
 
-      <ArtifactPreviewDrawer
-        artifact={previewArtifact}
-        theme={theme}
-        onClose={() => setPreviewArtifact(null)}
-        onRemove={handleRemoveArtifact}
-        onToast={showToast}
-      />
+      {!isTicketMaximized && (
+        <ArtifactPreviewDrawer
+          artifact={previewArtifact}
+          theme={theme}
+          width={clampedArtifactWidth}
+          maximized={isArtifactMaximized}
+          isResizing={isResizingArtifact || isParentResizing}
+          onToggleMaximize={
+            onExpandedPaneChange
+              ? () => onExpandedPaneChange(isArtifactMaximized ? null : "artifact")
+              : undefined
+          }
+          onResizeStart={handleArtifactResizeStart}
+          onResetWidth={() => setArtifactWidth(DEFAULT_ARTIFACT_WIDTH)}
+          onClose={() => openPreviewArtifact(null)}
+          onRemove={handleRemoveArtifact}
+          onToast={showToast}
+        />
+      )}
     </div>
   );
 }

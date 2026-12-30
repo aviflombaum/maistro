@@ -4,6 +4,17 @@ All notable changes to **mAIstro** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.1] - Unreleased
+
+### Added
+
+- **Inline media & PDF artifact preview (`/api/artifacts/raw`):** Preview images (PNG, JPEG, WebP, GIF, SVG with Preview/Source toggle, AVIF, BMP, ICO) with click-to-zoom, embedded PDFs, videos, and audio files right inside the Artifact Preview drawer instead of showing a binary placeholder.
+- **Resizable, collapsible & full-screen columns:** Drag-to-resize both the ticket list and Artifact Preview drawer (persisted in `localStorage`, double-click handle to reset), collapse the ticket list into a slim rail, and click **Maximize / Restore** (`Maximize2` / `Minimize2`) on either the ticket pane or the artifact preview to expand it full-width beside the sidebar.
+
+### Fixed
+
+- **Codex / Rex stale `REX_BLOCK` dispatch & focus fallback:** Detect and re-target dead or wrong-`cwd` `REX_BLOCK` IDs leaked by Codex’s persistent `app-server` daemon during provenance capture, and automatically fall back to a unique live agent matching `harness` + `cwd` when dispatching or clicking **Rex** to focus a ticket’s terminal pane.
+
 ## [1.7.0] - 2026-12-30
 
 ### Added

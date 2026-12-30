@@ -15,6 +15,7 @@ import {
   GitBranch,
   GitPullRequest,
   Hourglass,
+  PanelLeftClose,
   Plus,
   Search,
   SlidersHorizontal,
@@ -111,6 +112,8 @@ interface ScreenListProps {
   onBulkUpdate: (ids: string[], patch: ScreenUpdatePatch) => void;
   defaultSort?: ListSortKey;
   showReviewAction?: boolean;
+  onCollapse?: () => void;
+  style?: React.CSSProperties;
   className?: string;
 }
 
@@ -134,6 +137,8 @@ export function ScreenList({
   onBulkUpdate,
   defaultSort = "pending",
   showReviewAction = true,
+  onCollapse,
+  style,
   className,
 }: ScreenListProps) {
   const [filterTab, setFilterTab] = useState<ListFilterTab>("active");
@@ -343,8 +348,10 @@ export function ScreenList({
 
   return (
     <section
+      style={style}
       className={cn(
-        "flex h-full w-[300px] shrink-0 flex-col border-r border-border bg-background/60",
+        "flex h-full shrink-0 flex-col border-r border-border bg-background/60",
+        !style?.width && "w-[300px]",
         className,
       )}
     >
@@ -359,7 +366,7 @@ export function ScreenList({
               <p className="truncate text-[11px] text-muted-foreground">{subtitle}</p>
             )}
           </div>
-          <div className="flex shrink-0 items-center gap-1.5">
+          <div className="flex shrink-0 items-center gap-1">
             {stalePendingCount > 0 && !isArchivedView && !isStaleView && (
               <Tooltip>
                 <TooltipTrigger asChild>
@@ -383,6 +390,23 @@ export function ScreenList({
             <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
               {filteredScreens.length}
             </span>
+            {onCollapse && (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-xs"
+                    onClick={onCollapse}
+                    aria-label="Collapse ticket list"
+                    className="hidden h-6 w-6 text-muted-foreground hover:text-foreground lg:inline-flex"
+                  >
+                    <PanelLeftClose className="size-3.5" />
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent>Collapse ticket list</TooltipContent>
+              </Tooltip>
+            )}
           </div>
         </div>
 

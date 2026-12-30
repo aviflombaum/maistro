@@ -1,5 +1,5 @@
 import { version as packageVersion } from "../package.json";
-import { Inbox, PanelLeft, X } from "lucide-react";
+import { Inbox, PanelLeft, PanelLeftOpen, X } from "lucide-react";
 import { StrictMode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import type {
@@ -23,7 +23,7 @@ import { SettingsView } from "./components/SettingsView.tsx";
 import { Sidebar, type SidebarRouteKey } from "./components/Sidebar.tsx";
 import { SweepDoneModal } from "./components/SweepDoneModal.tsx";
 import { Button } from "./components/ui/button.tsx";
-import { TooltipProvider } from "./components/ui/tooltip.tsx";
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "./components/ui/tooltip.tsx";
 import { getScreenTitle, isModifiedClick, isParkedStatus, isStaleStatus, pickDefaultActiveScreen } from "./lib/helpers.ts";
 import { cn } from "./lib/utils.ts";
 import { useInboxHistory } from "./lib/useInboxHistory.ts";
@@ -197,6 +197,32 @@ function parseRoute(pathname: string, search: string): Route {
   return { kind: "inbox", screenId: queryScreenId };
 }
 
+const LIST_COLLAPSED_KEY = "maistro.listCollapsed";
+const LIST_WIDTH_KEY = "maistro.listWidth";
+const DEFAULT_LIST_WIDTH = 300;
+const MIN_LIST_WIDTH = 220;
+const MAX_LIST_WIDTH = 520;
+
+function getInitialListCollapsed(): boolean {
+  try {
+    return localStorage.getItem(LIST_COLLAPSED_KEY) === "true";
+  } catch {
+    return false;
+  }
+}
+
+function getInitialListWidth(): number {
+  try {
+    const raw = Number(localStorage.getItem(LIST_WIDTH_KEY));
+    if (Number.isFinite(raw) && raw >= MIN_LIST_WIDTH && raw <= MAX_LIST_WIDTH) {
+      return Math.round(raw);
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return DEFAULT_LIST_WIDTH;
+}
+
 function getInitialTheme(): "dark" | "light" {
   try {
     const saved = localStorage.getItem("maistro:theme");
@@ -225,7 +251,12 @@ function App() {
   const [wsStatus, setWsStatus] = useState<WsConnectionStatus>("connecting");
   const [theme, setTheme] = useState<"dark" | "light">(getInitialTheme);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [listCollapsed, setListCollapsed] = useState<boolean>(getInitialListCollapsed);
+  const [listWidth, setListWidth] = useState<number>(getInitialListWidth);
+  const [isResizingList, setIsResizingList] = useState(false);
+  const [expandedPane, setExpandedPane] = useState<null | "ticket" | "artifact">(null);
   const [mobileListOpen, setMobileListOpen] = useState(false);
+  const listResizeCleanupRef = useRef<(() => void) | null>(null);
   const [activeTag, setActiveTag] = useState<string | null>(null);
   const [cmdOpen, setCmdOpen] = useState(false);
   const [newTicketOpen, setNewTicketOpen] = useState(false);
@@ -256,6 +287,68 @@ function App() {
       // Ignore
     }
   }, [theme]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(LIST_COLLAPSED_KEY, String(listCollapsed));
+    } catch {
+      // Ignore
+    }
+  }, [listCollapsed]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(LIST_WIDTH_KEY, String(listWidth));
+    } catch {
+      // Ignore
+    }
+  }, [listWidth]);
+
+  useEffect(() => {
+    return () => {
+      listResizeCleanupRef.current?.();
+    };
+  }, []);
+
+  const handleListResizeStart = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      e.preventDefault();
+      listResizeCleanupRef.current?.();
+
+      const startX = e.clientX;
+      const startWidth = listWidth;
+      const prevUserSelect = document.body.style.userSelect;
+      const prevCursor = document.body.style.cursor;
+
+      setIsResizingList(true);
+      document.body.style.userSelect = "none";
+      document.body.style.cursor = "col-resize";
+
+      const onMove = (ev: PointerEvent) => {
+        const next = Math.max(
+          MIN_LIST_WIDTH,
+          Math.min(MAX_LIST_WIDTH, Math.round(startWidth + (ev.clientX - startX))),
+        );
+        setListWidth(next);
+      };
+
+      const cleanup = () => {
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", cleanup);
+        window.removeEventListener("pointercancel", cleanup);
+        document.body.style.userSelect = prevUserSelect;
+        document.body.style.cursor = prevCursor;
+        setIsResizingList(false);
+        listResizeCleanupRef.current = null;
+      };
+
+      listResizeCleanupRef.current = cleanup;
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", cleanup);
+      window.addEventListener("pointercancel", cleanup);
+    },
+    [listWidth],
+  );
 
   const navigate = useCallback((path: string, replace = false) => {
     const url = new URL(path, window.location.origin);
@@ -592,6 +685,13 @@ function App() {
     });
   }, [route, screens, listScreens, activeTag]);
 
+  // Reset maximized pane when leaving screen views or when no screen is selected
+  useEffect(() => {
+    if (!activeScreen && expandedPane !== null) {
+      setExpandedPane(null);
+    }
+  }, [activeScreen, expandedPane]);
+
   // Actions
   const handleSelectScreen = useCallback(
     (screen: ScreenRecord) => {
@@ -784,38 +884,83 @@ function App() {
           />
         ) : (
           <div className="relative flex min-w-0 flex-1 overflow-hidden">
-            {/* Pane 2: Middle Triage List */}
-            <ScreenList
-              title={listHeader.title}
-              subtitle={listHeader.subtitle}
-              activeWorkspace={route.kind === "workspace" ? route.workspace : undefined}
-              isGlobalView={route.kind !== "workspace"}
-              isArchivedView={route.kind === "archived"}
-              isStaleView={route.kind === "stale"}
-              isFinishedView={
-                route.kind === "finished" ||
-                route.kind === "waiting" ||
-                route.kind === "filed"
-              }
-              screens={listScreens}
-              workingAgentsByScreen={liveWorkingAgentsByScreen}
-              onLoadOlder={loadOlder}
-              pageStatus={pageStatus}
-              workspaces={workspaces}
-              selectedScreenId={activeScreen?.id}
-              activeTag={activeTag}
-              onClearTag={() => setActiveTag(null)}
-              onSelectScreen={handleSelectScreen}
-              onBulkUpdate={handleBulkUpdate}
-              defaultSort={uiConfig.views.defaultSort}
-              showReviewAction={uiConfig.features.reviewStage}
-              className={cn(
-                "lg:flex",
-                mobileListOpen
-                  ? "fixed inset-y-0 left-12 z-40 flex shadow-2xl bg-background"
-                  : "hidden",
-              )}
-            />
+            {/* Pane 2: Middle Triage List (hidden when a pane is maximized) */}
+            {expandedPane === null && listCollapsed && (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <button
+                    type="button"
+                    onClick={() => setListCollapsed(false)}
+                    aria-label="Show tickets"
+                    className="hidden h-full w-8 shrink-0 flex-col items-center gap-3 border-r border-border bg-background/60 py-2.5 text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground cursor-pointer lg:flex"
+                  >
+                    <PanelLeftOpen className="size-3.5 shrink-0" />
+                    <span className="rounded bg-muted px-1 py-0.5 font-mono text-[9.5px] leading-none text-muted-foreground">
+                      {listScreens.length}
+                    </span>
+                    <span
+                      className="select-none text-[10.5px] font-medium tracking-wide text-muted-foreground/80"
+                      style={{ writingMode: "vertical-rl" }}
+                    >
+                      Show tickets
+                    </span>
+                  </button>
+                </TooltipTrigger>
+                <TooltipContent side="right">Show tickets ({listScreens.length})</TooltipContent>
+              </Tooltip>
+            )}
+
+            {expandedPane === null && (!listCollapsed || mobileListOpen) && (
+              <>
+                <ScreenList
+                  title={listHeader.title}
+                  subtitle={listHeader.subtitle}
+                  activeWorkspace={route.kind === "workspace" ? route.workspace : undefined}
+                  isGlobalView={route.kind !== "workspace"}
+                  isArchivedView={route.kind === "archived"}
+                  isStaleView={route.kind === "stale"}
+                  isFinishedView={
+                    route.kind === "finished" ||
+                    route.kind === "waiting" ||
+                    route.kind === "filed"
+                  }
+                  screens={listScreens}
+                  workingAgentsByScreen={liveWorkingAgentsByScreen}
+                  onLoadOlder={loadOlder}
+                  pageStatus={pageStatus}
+                  workspaces={workspaces}
+                  selectedScreenId={activeScreen?.id}
+                  activeTag={activeTag}
+                  onClearTag={() => setActiveTag(null)}
+                  onSelectScreen={handleSelectScreen}
+                  onBulkUpdate={handleBulkUpdate}
+                  defaultSort={uiConfig.views.defaultSort}
+                  showReviewAction={uiConfig.features.reviewStage}
+                  onCollapse={() => setListCollapsed(true)}
+                  style={!mobileListOpen ? { width: `${listWidth}px` } : undefined}
+                  className={cn(
+                    !listCollapsed && "lg:flex",
+                    mobileListOpen
+                      ? "fixed inset-y-0 left-12 z-40 flex shadow-2xl bg-background"
+                      : "hidden",
+                  )}
+                />
+                {!listCollapsed && (
+                  <div
+                    role="separator"
+                    aria-orientation="vertical"
+                    aria-label="Resize ticket list"
+                    title="Drag to resize · Double-click to reset"
+                    onPointerDown={handleListResizeStart}
+                    onDoubleClick={() => setListWidth(DEFAULT_LIST_WIDTH)}
+                    className={cn(
+                      "hidden w-[5px] -ml-[3px] -mr-[2px] z-20 shrink-0 cursor-col-resize select-none transition-colors lg:block",
+                      isResizingList ? "bg-primary/60" : "hover:bg-primary/40",
+                    )}
+                  />
+                )}
+              </>
+            )}
 
             {mobileListOpen && (
               <div
@@ -858,6 +1003,9 @@ function App() {
                   features={uiConfig.features}
                   linearWorkspace={uiConfig.linearWorkspace}
                   pendingSwitchScreen={pendingSwitchScreen}
+                  expandedPane={expandedPane}
+                  onExpandedPaneChange={setExpandedPane}
+                  isParentResizing={isResizingList}
                   onDismissSwitchToast={() => setPendingSwitchScreen(null)}
                   onNavigate={navigate}
                   onSubmitAnswer={handleSubmitAnswer}

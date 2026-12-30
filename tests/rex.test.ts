@@ -9,6 +9,8 @@ import {
   mapRexProgramStatusLifecycle,
   resolveScreenTerminalTarget,
 } from "../src/terminals/index.ts";
+import { resolveLiveRexBlockForProvenance } from "../src/terminals/rex.ts";
+import type { LiveAgentSession } from "../src/types.ts";
 
 describe("Rex terminal adapter & converged TerminalAdapter registry", () => {
   test("registers cmux, rex, and ghostty adapters cleanly", () => {
@@ -145,6 +147,130 @@ describe("Rex terminal adapter & converged TerminalAdapter registry", () => {
       workspaceName: "maistro",
       tabId: "window:01a22a51-0a24-7850-9782-36f258c7c10a",
       surfaceId: "block:01a22a51-0a08-7320-91c7-e39399fa2336",
+    });
+  });
+
+  describe("resolveLiveRexBlockForProvenance", () => {
+    const makeRexAgent = (overrides: Partial<LiveAgentSession> = {}): LiveAgentSession => ({
+      sessionId: `rex:${overrides.surfaceId ?? "block:live-1"}`,
+      provider: "rex",
+      agent: "codex",
+      displayName: "Codex",
+      lifecycle: "working",
+      workspaceId: "session:s1",
+      workspaceName: "maistro",
+      surfaceId: "block:live-1",
+      cwd: "/Users/dev/Development/code/AI/maistro",
+      updatedAt: 1_700_000_000_000,
+      ...overrides,
+    });
+
+    test("re-targets a dead REX_BLOCK (not in knownBlockIds) to a unique live Codex agent in the same cwd", () => {
+      const liveCodex = makeRexAgent({
+        surfaceId: "block:live-codex",
+        cwd: "/Users/dev/Development/code/AI/maistro/",
+      });
+      const res = resolveLiveRexBlockForProvenance({
+        envBlockId: "block:dead-old-pane",
+        cwd: "/Users/dev/Development/code/AI/maistro",
+        harness: "codex",
+        liveAgents: [liveCodex],
+        knownBlockIds: new Set(["block:live-codex"]),
+      });
+      expect(res).toEqual({ matched: liveCodex, replacedStale: true });
+    });
+
+    test("re-targets a Codex app-server stale REX_BLOCK pointing at a different cwd to the live Codex agent in the current cwd", () => {
+      const otherCwdCodex = makeRexAgent({
+        surfaceId: "block:other-cwd",
+        workspaceId: "session:s-other",
+        workspaceName: "other-repo",
+        cwd: "/Users/dev/Development/code/other-repo",
+      });
+      const currentCwdCodex = makeRexAgent({
+        surfaceId: "block:curr-cwd",
+        workspaceId: "session:s-curr",
+        workspaceName: "maistro",
+        cwd: "/Users/dev/Development/code/AI/maistro",
+      });
+      const res = resolveLiveRexBlockForProvenance({
+        envBlockId: "block:other-cwd",
+        cwd: "/Users/dev/Development/code/AI/maistro",
+        harness: "codex",
+        liveAgents: [otherCwdCodex, currentCwdCodex],
+        knownBlockIds: new Set(["block:other-cwd", "block:curr-cwd"]),
+      });
+      expect(res).toEqual({ matched: currentCwdCodex, replacedStale: true });
+    });
+
+    test("drops a dead REX_BLOCK with no live match instead of keeping a guaranteed-dead block ID", () => {
+      const res = resolveLiveRexBlockForProvenance({
+        envBlockId: "block:dead-pane",
+        cwd: "/Users/dev/Development/code/AI/maistro",
+        harness: "codex",
+        liveAgents: [],
+        knownBlockIds: new Set(["block:unrelated-shell"]),
+      });
+      expect(res).toEqual({ staleDrop: true });
+    });
+
+    test("does not guess blindly when multiple Codex agents share the same cwd", () => {
+      const codexA = makeRexAgent({ surfaceId: "block:codex-a" });
+      const codexB = makeRexAgent({ surfaceId: "block:codex-b" });
+
+      const deadEnvRes = resolveLiveRexBlockForProvenance({
+        envBlockId: "block:dead-pane",
+        cwd: "/Users/dev/Development/code/AI/maistro",
+        harness: "codex",
+        liveAgents: [codexA, codexB],
+        knownBlockIds: new Set(["block:codex-a", "block:codex-b"]),
+      });
+      expect(deadEnvRes).toEqual({ staleDrop: true });
+
+      const otherCwdCodex = makeRexAgent({
+        surfaceId: "block:other-cwd",
+        cwd: "/Users/dev/Development/code/other-repo",
+      });
+      const staleOtherCwdRes = resolveLiveRexBlockForProvenance({
+        envBlockId: "block:other-cwd",
+        cwd: "/Users/dev/Development/code/AI/maistro",
+        harness: "codex",
+        liveAgents: [otherCwdCodex, codexA, codexB],
+        knownBlockIds: new Set(["block:other-cwd", "block:codex-a", "block:codex-b"]),
+      });
+      expect(staleOtherCwdRes).toEqual({ staleDrop: true });
+    });
+
+    test("keeps a valid live REX_BLOCK as-is", () => {
+      const liveCodex = makeRexAgent({
+        surfaceId: "block:valid-codex",
+        cwd: "/Users/dev/Development/code/AI/maistro",
+      });
+      expect(
+        resolveLiveRexBlockForProvenance({
+          envBlockId: "block:valid-codex",
+          cwd: "/Users/dev/Development/code/AI/maistro",
+          harness: "codex",
+          liveAgents: [liveCodex],
+          knownBlockIds: new Set(["block:valid-codex"]),
+        }),
+      ).toEqual({ keepEnv: true });
+
+      const liveClaude = makeRexAgent({
+        agent: "claude",
+        displayName: "Claude",
+        surfaceId: "block:valid-claude",
+        cwd: "/Users/dev/Development/code/AI/maistro",
+      });
+      expect(
+        resolveLiveRexBlockForProvenance({
+          envBlockId: "block:valid-claude",
+          cwd: "/Users/dev/Development/code/AI/maistro",
+          harness: "claude",
+          liveAgents: [liveClaude],
+          knownBlockIds: new Set(["block:valid-claude"]),
+        }),
+      ).toEqual({ keepEnv: true });
     });
   });
 });
