@@ -13,11 +13,14 @@ import {
   type DecisionEntry,
   type DispatchJobRecord,
   type ItemPriority,
+  type LinearIssueInput,
+  type LinearIssueStateType,
   type PaletteBlock,
   type PrInput,
   type PrStatus,
   type ScreenProvenance,
   type ScreenRecord,
+  type ScreenResponse,
   type ScreenStatus,
   type ScreenUpdatePatch,
   type WorkspaceSummary,
@@ -71,6 +74,11 @@ interface ParsedFlags {
   removeArtifacts: string[];
   prs: string[];
   removePrs: string[];
+  linearIssues: string[];
+  removeLinearIssues: string[];
+  stateType?: string;
+  parent?: string;
+  force: boolean;
   blockId?: string;
   note?: string;
   supersededBy?: string;
@@ -114,6 +122,9 @@ function parseCliArgs(argv: string[]): ParsedCli {
     removeArtifacts: [],
     prs: [],
     removePrs: [],
+    linearIssues: [],
+    removeLinearIssues: [],
+    force: false,
     archive: false,
     unarchive: false,
     open: false,
@@ -209,6 +220,8 @@ function parseCliArgs(argv: string[]): ParsedCli {
       flags.purge = true;
     } else if (arg === "--next") {
       flags.next = true;
+    } else if (arg === "--force") {
+      flags.force = true;
     } else if (arg === "--screen" || arg.startsWith("--screen=")) {
       const { value, nextIdx } = readValue(arg, i);
       flags.screen = value;
@@ -280,6 +293,22 @@ function parseCliArgs(argv: string[]): ParsedCli {
     } else if (arg === "--remove-pr" || arg.startsWith("--remove-pr=")) {
       const { value, nextIdx } = readValue(arg, i);
       flags.removePrs.push(value);
+      i = nextIdx;
+    } else if (arg === "--linear" || arg.startsWith("--linear=")) {
+      const { value, nextIdx } = readValue(arg, i);
+      flags.linearIssues.push(value);
+      i = nextIdx;
+    } else if (arg === "--remove-linear" || arg.startsWith("--remove-linear=")) {
+      const { value, nextIdx } = readValue(arg, i);
+      flags.removeLinearIssues.push(value);
+      i = nextIdx;
+    } else if (arg === "--state-type" || arg.startsWith("--state-type=")) {
+      const { value, nextIdx } = readValue(arg, i);
+      flags.stateType = value;
+      i = nextIdx;
+    } else if (arg === "--parent" || arg.startsWith("--parent=")) {
+      const { value, nextIdx } = readValue(arg, i);
+      flags.parent = value;
       i = nextIdx;
     } else if (arg === "--block" || arg.startsWith("--block=")) {
       const { value, nextIdx } = readValue(arg, i);
@@ -596,11 +625,20 @@ async function getStatus(): Promise<DaemonStatusPayload | null> {
 }
 
 async function apiFetch(path: string, init?: RequestInit): Promise<Response> {
+  const method = init?.method?.toUpperCase();
+  let effectiveInit = init;
+  if (method === "PATCH" || (method === "POST" && path === "/api/screens/bulk")) {
+    const headers = new Headers(init?.headers);
+    if (!headers.has("X-Maistro-Actor")) {
+      headers.set("X-Maistro-Actor", "agent");
+    }
+    effectiveInit = { ...init, headers };
+  }
   try {
-    return await fetchDaemonRaw(path, init);
+    return await fetchDaemonRaw(path, effectiveInit);
   } catch {
     await ensureDaemon();
-    return await fetchDaemonRaw(path, init);
+    return await fetchDaemonRaw(path, effectiveInit);
   }
 }
 
@@ -625,6 +663,51 @@ function resolvePrInputs(urls: string[], opts: { blockId?: string; title?: strin
     ...(opts.status ? { status: opts.status } : {}),
     addedBy: opts.addedBy,
   }));
+}
+
+const VALID_LINEAR_STATE_TYPES = new Set<LinearIssueStateType>([
+  "backlog",
+  "unstarted",
+  "started",
+  "completed",
+  "canceled",
+]);
+
+function parseLinearStateType(raw?: string): LinearIssueStateType | undefined {
+  if (raw === undefined) return undefined;
+  const cleaned = raw.trim().toLowerCase();
+  if (!VALID_LINEAR_STATE_TYPES.has(cleaned as LinearIssueStateType)) {
+    throw new Error(
+      `Invalid --state-type "${raw}". Expected one of: backlog, unstarted, started, completed, canceled.`,
+    );
+  }
+  return cleaned as LinearIssueStateType;
+}
+
+function resolveLinearInputs(
+  raws: string[],
+  opts: {
+    blockId?: string;
+    title?: string;
+    state?: string;
+    stateType?: LinearIssueStateType;
+    parentIdentifier?: string;
+    addedBy: string;
+  },
+): LinearIssueInput[] {
+  return raws.map((raw) => {
+    const trimmed = raw.trim();
+    const isUrl = /^https?:\/\//i.test(trimmed);
+    return {
+      ...(isUrl ? { url: trimmed } : { identifier: trimmed.toUpperCase() }),
+      ...(opts.title ? { title: opts.title } : {}),
+      ...(opts.state ? { state: opts.state } : {}),
+      ...(opts.stateType ? { stateType: opts.stateType } : {}),
+      ...(opts.parentIdentifier ? { parentIdentifier: opts.parentIdentifier.trim().toUpperCase() } : {}),
+      ...(opts.blockId ? { blockId: opts.blockId } : {}),
+      addedBy: opts.addedBy,
+    };
+  });
 }
 
 async function ensureDaemon(): Promise<void> {
@@ -904,6 +987,7 @@ const SUBCOMMANDS = [
   "waiting",
   "artifact",
   "pr",
+  "linear",
   "item-state",
   "reply",
   "workspaces",
@@ -958,6 +1042,7 @@ Options:
   --priority, -p <p0..p3>  Explicit screen priority
   --artifact, -a <path>    Attach local file or URL deliverable (repeatable)
   --pr <prUrl>             Attach GitHub PR link (repeatable)
+  --linear <urlOrKey>      Attach Linear issue URL or key e.g. ENG-870 (repeatable)
   --model <name>           Model provenance badge (e.g. "claude-opus-4-6")
   --effort <level>         Effort provenance badge (e.g. "high")
   --harness <name>         Agent harness name ("claude", "codex", "antigravity")
@@ -1005,6 +1090,13 @@ maistro pr remove <screenId> <prIdOrUrl>
 Attach or remove first-class GitHub PR links on a screen or specific task block.`);
     return true;
   }
+  if (topic === "linear") {
+    console.log(`maistro linear add <screenId> <urlOrKey> [--title "<label>"] [--status "<state>"] [--state-type backlog|unstarted|started|completed|canceled] [--parent <KEY>] [--block <itemId>]
+maistro linear remove <screenId> <idOrKeyOrUrl>
+
+Attach or remove first-class Linear issues and sub-issues on a screen or specific task block.`);
+    return true;
+  }
   return false;
 }
 
@@ -1012,10 +1104,10 @@ function printHelp(): void {
   console.log(`maistro v${VERSION} — persistent zero-token WebSocket UI & decision ledger
 
 Commands:
-  maistro ask [file|-] [--workspace <slug>] [--tag <label>] [--priority p0|p1|p2|p3] [--artifact <path>] [--pr <url>]
+  maistro ask [file|-] [--workspace <slug>] [--tag <label>] [--priority p0|p1|p2|p3] [--artifact <path>] [--pr <url>] [--linear <urlOrKey>]
               [--model <name>] [--effort <level>] [--harness <name>] [--session <id>] [--open] [--silent]
       Push interactive screen, wait over WebSocket for Submit/Execute, print answer JSON
-  maistro show [file|-] [--workspace <slug>] [--tag <label>] [--priority p0|p1|p2|p3] [--artifact <path>] [--pr <url>]
+  maistro show [file|-] [--workspace <slug>] [--tag <label>] [--priority p0|p1|p2|p3] [--artifact <path>] [--pr <url>] [--linear <urlOrKey>]
                [--model <name>] [--effort <level>] [--harness <name>] [--session <id>] [--open] [--silent]
       Push non-blocking visual board and print screen metadata JSON
   maistro validate [file|-]
@@ -1024,17 +1116,17 @@ Commands:
       Atomically claim & acknowledge a durable dispatch job and print its full prompt cleanly to stdout
   maistro jobs [--screen <screenId>] [--workspace <slug>] [--status queued|leased|poked|running|completed] [--json]
       List durable dispatch outbox jobs recorded in SQLite
-  maistro start <screenId> [itemId...] [--note "<summary>"]
+  maistro start <screenId> [itemId...] [--note "<summary>"] [--artifact <path>...] [--pr <url>...] [--linear <urlOrKey>...]
       Mark dispatched or chat-approved item(s) as In Progress ("running")
-  maistro review <screenId> [itemId...] [--note "<summary>"] [--artifact <path>...] [--pr <url>...]
+  maistro review <screenId> [itemId...] [--note "<summary>"] [--artifact <path>...] [--pr <url>...] [--linear <urlOrKey>...] [--force]
       Mark dispatched item(s) or whole screen as To Review (ready for review)
-  maistro done <screenId> [itemId...] [--note "<summary>"] [--artifact <path>...] [--pr <url>...]
+  maistro done <screenId> [itemId...] [--note "<summary>"] [--artifact <path>...] [--pr <url>...] [--linear <urlOrKey>...]
       Mark dispatched item(s) or whole screen as Done (moves to Finished)
-  maistro file <screenId...> [--note "<summary>"]
+  maistro file <screenId...> [--note "<summary>"] [--artifact <path>...] [--pr <url>...] [--linear <urlOrKey>...]
       Mark screen(s) as Filed (done for now / kept for reference)
-  maistro defer <screenId...> [--note "<summary>"]
+  maistro defer <screenId...> [--note "<summary>"] [--artifact <path>...] [--pr <url>...] [--linear <urlOrKey>...]
       Defer screen(s) to the backlog
-  maistro waiting <screenId...> [--note "<summary>"]
+  maistro waiting <screenId...> [--note "<summary>"] [--artifact <path>...] [--pr <url>...] [--linear <urlOrKey>...]
       Mark screen(s) as Waiting (delegated / blocked on someone else)
   maistro artifact add <screenId> <path> [--title "<label>"] [--block <itemId>]
   maistro artifact remove <screenId> <artifactIdOrPath>
@@ -1042,6 +1134,9 @@ Commands:
   maistro pr add <screenId> <prUrl> [--title "<label>"] [--block <itemId>] [--status open|draft|merged|closed]
   maistro pr remove <screenId> <prIdOrUrl>
       Attach or remove a linked GitHub PR on a screen or task item
+  maistro linear add <screenId> <urlOrKey> [--title "<label>"] [--status "<state>"] [--state-type backlog|unstarted|started|completed|canceled] [--parent <KEY>] [--block <itemId>]
+  maistro linear remove <screenId> <idOrKeyOrUrl>
+      Attach or remove a linked Linear issue or sub-issue on a screen or task item
   maistro item-state <screenId> <itemId> <running|queued|review|done|failed|deferred|clear> [--note "<summary>"]
       Set or clear the execution stage of a single item block
   maistro reply <screenId> <itemId> [--message-id <id>] [--author <name>] "<text>"
@@ -1058,8 +1153,9 @@ Commands:
       Re-attach to a pending screen (or return immediately if already answered/closed)
   maistro update <screenId> [--title T] [--workspace W] [--status ...] [--priority p0..p3|clear]
                  [--artifact <path>...] [--remove-artifact <id|path>...] [--pr <url>...] [--remove-pr <id|url>...]
+                 [--linear <urlOrKey>...] [--remove-linear <id|key|url>...]
                  [--add-tag T] [--remove-tag T] [--note N] [--superseded-by ID] [--archive|--unarchive]
-      Update screen metadata, priority, artifacts, PRs, tags, status, notes, or archive state
+      Update screen metadata, priority, artifacts, PRs, Linear issues, tags, status, notes, or archive state
   maistro move <screenId...> --workspace <slug>
       Bulk-move one or more screens to another workspace
   maistro dismiss <screenId...>
@@ -1282,6 +1378,12 @@ async function main() {
     const addedBy = ctx.provenance.harness || "cli";
     const artifacts = resolveArtifactInputs(flags.artifacts, { blockId: flags.blockId, addedBy });
     const prs = resolvePrInputs(flags.prs, { blockId: flags.blockId, addedBy });
+    const linearIssues = resolveLinearInputs(flags.linearIssues, {
+      blockId: flags.blockId,
+      stateType: parseLinearStateType(flags.stateType),
+      parentIdentifier: flags.parent,
+      addedBy,
+    });
 
     const res = await apiFetch("/api/screens", {
       method: "POST",
@@ -1296,6 +1398,7 @@ async function main() {
         ...(priority ? { priority } : {}),
         ...(artifacts.length > 0 ? { artifacts } : {}),
         ...(prs.length > 0 ? { prs } : {}),
+        ...(linearIssues.length > 0 ? { linearIssues } : {}),
         provenance: ctx.provenance,
         open: flags.open,
         silent: flags.silent,
@@ -1451,6 +1554,17 @@ async function main() {
     if (flags.removePrs.length > 0) {
       patch.removePrIds = flags.removePrs;
     }
+    if (flags.linearIssues.length > 0) {
+      patch.addLinearIssues = resolveLinearInputs(flags.linearIssues, {
+        blockId: flags.blockId,
+        stateType: parseLinearStateType(flags.stateType),
+        parentIdentifier: flags.parent,
+        addedBy: "agent",
+      });
+    }
+    if (flags.removeLinearIssues.length > 0) {
+      patch.removeLinearIssueIds = flags.removeLinearIssues;
+    }
     if (flags.note !== undefined) patch.notes = flags.note;
     if (flags.supersededBy !== undefined) {
       patch.supersededBy = flags.supersededBy.trim() ? flags.supersededBy.trim() : null;
@@ -1515,6 +1629,17 @@ async function main() {
     if (flags.artifacts.length > 0) {
       patch.addArtifacts = resolveArtifactInputs(flags.artifacts, { blockId: flags.blockId, addedBy: "cli" });
     }
+    if (flags.prs.length > 0) {
+      patch.addPrs = resolvePrInputs(flags.prs, { blockId: flags.blockId, addedBy: "cli" });
+    }
+    if (flags.linearIssues.length > 0) {
+      patch.addLinearIssues = resolveLinearInputs(flags.linearIssues, {
+        blockId: flags.blockId,
+        stateType: parseLinearStateType(flags.stateType),
+        parentIdentifier: flags.parent,
+        addedBy: "cli",
+      });
+    }
     const res = await apiFetch("/api/screens/bulk", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -1571,6 +1696,39 @@ async function main() {
       body: JSON.stringify(patch),
     });
     if (!res.ok) throw await apiError(res, `PR ${sub} on ${screenId}`);
+    console.log(JSON.stringify(await res.json()));
+    return;
+  }
+
+  if (cmd === "linear") {
+    const sub = positional[0];
+    const screenId = positional[1];
+    const target = positional[2];
+    if ((sub !== "add" && sub !== "remove") || !screenId || !target) {
+      throw new Error(
+        'Usage: maistro linear add <screenId> <urlOrKey> [--title "<label>"] [--status "<state>"] [--state-type backlog|unstarted|started|completed|canceled] [--parent <KEY>] [--block <itemId>]\n       maistro linear remove <screenId> <idOrKeyOrUrl>',
+      );
+    }
+    const stateType = parseLinearStateType(flags.stateType);
+    const patch: ScreenUpdatePatch =
+      sub === "add"
+        ? {
+            addLinearIssues: resolveLinearInputs([target], {
+              title: flags.title,
+              state: flags.status,
+              stateType,
+              parentIdentifier: flags.parent,
+              blockId: flags.blockId,
+              addedBy: "cli",
+            }),
+          }
+        : { removeLinearIssueIds: [target] };
+    const res = await apiFetch(`/api/screens/${encodeURIComponent(screenId)}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(patch),
+    });
+    if (!res.ok) throw await apiError(res, `Linear ${sub} on ${screenId}`);
     console.log(JSON.stringify(await res.json()));
     return;
   }
@@ -1775,6 +1933,17 @@ async function main() {
     if (flags.artifacts.length > 0) {
       patch.addArtifacts = resolveArtifactInputs(flags.artifacts, { blockId: flags.blockId, addedBy: "agent" });
     }
+    if (flags.prs.length > 0) {
+      patch.addPrs = resolvePrInputs(flags.prs, { blockId: flags.blockId, addedBy: "agent" });
+    }
+    if (flags.linearIssues.length > 0) {
+      patch.addLinearIssues = resolveLinearInputs(flags.linearIssues, {
+        blockId: flags.blockId,
+        stateType: parseLinearStateType(flags.stateType),
+        parentIdentifier: flags.parent,
+        addedBy: "agent",
+      });
+    }
     const res = await apiFetch(`/api/screens/${encodeURIComponent(screenId)}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
@@ -1810,6 +1979,21 @@ async function main() {
       const payload = (await getRes.json()) as ScreenRecord | { screen: ScreenRecord };
       const existing = "screen" in payload && payload.screen ? payload.screen : (payload as ScreenRecord);
 
+      if (cmd === "review" && !flags.force) {
+        const blocks = Array.isArray(existing.spec?.blocks) ? (existing.spec.blocks as PaletteBlock[]) : [];
+        const hasChoiceBlock = blocks.some((b) => b?.kind === "choice");
+        const hasItemStates = Object.keys(existing.itemStates ?? {}).length > 0;
+        const resp = existing.response as (ScreenResponse & { answers?: Record<string, unknown> }) | undefined;
+        const hasAnswers =
+          Object.keys(resp?.decisions ?? {}).length > 0 ||
+          Object.keys(resp?.answers ?? {}).length > 0;
+        if (hasChoiceBlock && !hasItemStates && !hasAnswers) {
+          throw new Error(
+            `Refusing to mark ${screenId} as review: it has unanswered choice blocks and no started work. Leave it open for the user to decide (or use \`maistro ask\`), or pass --force if intentional.`,
+          );
+        }
+      }
+
       const itemStates: Record<string, { state: "review" | "done"; updatedAt: number; summary?: string }> = {};
       for (const [itemId, exec] of Object.entries(existing.itemStates ?? {})) {
         if (
@@ -1839,6 +2023,14 @@ async function main() {
     }
     if (flags.prs.length > 0) {
       patch.addPrs = resolvePrInputs(flags.prs, { blockId: flags.blockId, addedBy: "agent" });
+    }
+    if (flags.linearIssues.length > 0) {
+      patch.addLinearIssues = resolveLinearInputs(flags.linearIssues, {
+        blockId: flags.blockId,
+        stateType: parseLinearStateType(flags.stateType),
+        parentIdentifier: flags.parent,
+        addedBy: "agent",
+      });
     }
 
     const res = await apiFetch(`/api/screens/${encodeURIComponent(screenId)}`, {

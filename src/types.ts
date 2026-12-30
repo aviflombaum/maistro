@@ -8,6 +8,8 @@ export interface BaseBlock {
   summary?: string;
   description?: string;
   actionable?: boolean;
+  linearIssue?: LinearIssueInput;
+  linearIssues?: LinearIssueInput[];
 }
 
 export interface CardBlock extends BaseBlock {
@@ -130,6 +132,7 @@ export interface PaletteSpec {
   priority?: ItemPriority;
   artifacts?: ArtifactInput[];
   prs?: PrInput[];
+  linearIssues?: LinearIssueInput[];
   model?: string;
   effort?: string;
   harness?: string;
@@ -260,6 +263,43 @@ export type PrInput =
       createdAt?: number;
     };
 
+export type LinearIssueStateType =
+  | "backlog"
+  | "unstarted"
+  | "started"
+  | "completed"
+  | "canceled";
+
+export interface LinearIssueRef {
+  id: string;
+  identifier: string;
+  url?: string;
+  title?: string;
+  state?: string;
+  stateType?: LinearIssueStateType;
+  priority?: number;
+  parentIdentifier?: string;
+  blockId?: string;
+  addedBy?: string;
+  createdAt: number;
+}
+
+export type LinearIssueInput =
+  | string
+  | {
+      id?: string;
+      identifier?: string;
+      url?: string;
+      title?: string;
+      state?: string;
+      stateType?: LinearIssueStateType;
+      priority?: number;
+      parentIdentifier?: string;
+      blockId?: string;
+      addedBy?: string;
+      createdAt?: number;
+    };
+
 export type ScreenStatus =
   | "pending"
   | "answered"
@@ -291,6 +331,7 @@ export interface ScreenRecord {
   priority?: ItemPriority;
   artifacts?: ArtifactRef[];
   prs?: PrRef[];
+  linearIssues?: LinearIssueRef[];
   starredItems: string[];
   itemStates?: Record<string, ItemExecution>;
   itemPriorities?: Record<string, ItemPriority>;
@@ -328,6 +369,9 @@ export interface ScreenUpdatePatch {
   prs?: PrRef[] | null;
   addPrs?: PrInput[];
   removePrIds?: string[];
+  linearIssues?: LinearIssueRef[] | null;
+  addLinearIssues?: LinearIssueInput[];
+  removeLinearIssueIds?: string[];
   starredItems?: string[];
   itemStates?: Record<string, ItemExecution | null>;
   itemPriorities?: Record<string, ItemPriority | null>;

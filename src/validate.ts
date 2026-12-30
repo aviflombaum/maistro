@@ -54,6 +54,9 @@ export function validateSpec(spec: unknown): ValidationResult {
   if (s.prs !== undefined && !Array.isArray(s.prs)) {
     issues.push({ path: "$.prs", message: "prs must be an array." });
   }
+  if (s.linearIssues !== undefined && !Array.isArray(s.linearIssues)) {
+    issues.push({ path: "$.linearIssues", message: "linearIssues must be an array." });
+  }
   if (s.blocks !== undefined && !Array.isArray(s.blocks)) {
     issues.push({ path: "$.blocks", message: "blocks must be an array." });
   }
@@ -91,6 +94,10 @@ export function validateSpec(spec: unknown): ValidationResult {
     const tone = (b as { tone?: unknown }).tone;
     if (tone !== undefined && (typeof tone !== "string" || !VALID_TONES.has(tone))) {
       issues.push({ path: `${base}.tone`, message: `Invalid tone "${String(tone)}".` });
+    }
+    const blockLinearIssues = (b as { linearIssues?: unknown }).linearIssues;
+    if (blockLinearIssues !== undefined && !Array.isArray(blockLinearIssues)) {
+      issues.push({ path: `${base}.linearIssues`, message: "linearIssues must be an array." });
     }
 
     if (kind === "choice") {

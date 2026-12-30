@@ -16,6 +16,9 @@ import {
   type DispatchJobStatus,
   type ItemExecution,
   type ItemPriority,
+  type LinearIssueInput,
+  type LinearIssueRef,
+  type LinearIssueStateType,
   type NotificationEvent,
   type NotificationKind,
   type PaletteBlock,
@@ -48,6 +51,7 @@ export interface CreateScreenInput {
   priority?: ItemPriority;
   artifacts?: ArtifactInput[];
   prs?: PrInput[];
+  linearIssues?: LinearIssueInput[];
   provenance?: ScreenProvenance;
   mode: "ask" | "show";
   spec: PaletteSpec;
@@ -114,6 +118,7 @@ interface ScreenRow {
   priority: string | null;
   artifacts_json: string;
   prs_json: string;
+  linear_issues_json: string;
   starred_items_json: string;
   item_states_json: string;
   item_priorities_json: string;
@@ -389,6 +394,110 @@ function mergePrs(existing: readonly PrRef[], incoming: readonly PrInput[], now:
   return out;
 }
 
+const VALID_LINEAR_STATE_TYPES = new Set<LinearIssueStateType>([
+  "backlog",
+  "unstarted",
+  "started",
+  "completed",
+  "canceled",
+]);
+
+export function parseLinearUrlMeta(raw: string): { identifier?: string; url?: string } {
+  const trimmed = raw.trim();
+  if (!trimmed) return {};
+  const isUrl = /^https?:\/\//i.test(trimmed);
+  const keyMatch = /([A-Za-z][A-Za-z0-9]+-\d+)/.exec(trimmed);
+  const identifier = keyMatch?.[1]?.toUpperCase();
+  return {
+    ...(identifier ? { identifier } : {}),
+    ...(isUrl ? { url: trimmed } : {}),
+  };
+}
+
+function normalizeLinearIssueInput(item: LinearIssueInput, now: number): LinearIssueRef | null {
+  if (typeof item === "string") {
+    const meta = parseLinearUrlMeta(item);
+    if (!meta.identifier && !meta.url) return null;
+    return {
+      id: `lin_${now.toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+      identifier: meta.identifier ?? meta.url!,
+      ...(meta.url ? { url: meta.url } : {}),
+      createdAt: now,
+    };
+  }
+  if (!item || typeof item !== "object") return null;
+  const rawUrl = typeof item.url === "string" ? item.url.trim() : "";
+  const urlMeta = rawUrl ? parseLinearUrlMeta(rawUrl) : {};
+  const rawId = typeof item.identifier === "string" ? item.identifier.trim() : "";
+  const idMeta = rawId ? parseLinearUrlMeta(rawId) : {};
+  const identifier = idMeta.identifier ?? urlMeta.identifier ?? (rawId ? rawId.toUpperCase() : undefined);
+  const url = urlMeta.url ?? idMeta.url;
+  if (!identifier && !url) return null;
+
+  const ref: LinearIssueRef = {
+    id:
+      typeof item.id === "string" && item.id.trim()
+        ? item.id.trim()
+        : `lin_${now.toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+    identifier: identifier ?? url!,
+    createdAt: typeof item.createdAt === "number" && Number.isFinite(item.createdAt) ? item.createdAt : now,
+  };
+  if (url) ref.url = url;
+  if (typeof item.title === "string" && item.title.trim()) ref.title = item.title.trim();
+  if (typeof item.state === "string" && item.state.trim()) ref.state = item.state.trim();
+  if (typeof item.stateType === "string" && VALID_LINEAR_STATE_TYPES.has(item.stateType as LinearIssueStateType)) {
+    ref.stateType = item.stateType as LinearIssueStateType;
+  }
+  if (typeof item.priority === "number" && Number.isFinite(item.priority)) {
+    ref.priority = item.priority;
+  }
+  if (typeof item.parentIdentifier === "string" && item.parentIdentifier.trim()) {
+    const parentMeta = parseLinearUrlMeta(item.parentIdentifier);
+    ref.parentIdentifier = parentMeta.identifier ?? item.parentIdentifier.trim().toUpperCase();
+  }
+  if (typeof item.blockId === "string" && item.blockId.trim()) ref.blockId = item.blockId.trim();
+  if (typeof item.addedBy === "string" && item.addedBy.trim()) ref.addedBy = item.addedBy.trim();
+  return ref;
+}
+
+export function mergeLinearIssues(
+  existing: readonly LinearIssueRef[],
+  incoming: readonly LinearIssueInput[],
+  now = Date.now(),
+): LinearIssueRef[] {
+  const out = [...existing];
+  const dedupKey = (x: Pick<LinearIssueRef, "identifier" | "url" | "blockId">) =>
+    `${(x.identifier || "").toUpperCase() || x.url || ""}\0${x.blockId ?? ""}`;
+  for (const raw of incoming) {
+    const norm = normalizeLinearIssueInput(raw, now);
+    if (!norm) continue;
+    const key = dedupKey(norm);
+    const idx = out.findIndex((item) => dedupKey(item) === key);
+    if (idx !== -1) {
+      out[idx] = {
+        ...out[idx]!,
+        ...(norm.url ? { url: norm.url } : {}),
+        ...(norm.title ? { title: norm.title } : {}),
+        ...(norm.state ? { state: norm.state } : {}),
+        ...(norm.stateType ? { stateType: norm.stateType } : {}),
+        ...(norm.priority !== undefined ? { priority: norm.priority } : {}),
+        ...(norm.parentIdentifier ? { parentIdentifier: norm.parentIdentifier } : {}),
+        ...(norm.addedBy ? { addedBy: norm.addedBy } : {}),
+      };
+    } else {
+      out.push(norm);
+    }
+  }
+  return out;
+}
+
+export function normalizeLinearIssues(
+  inputs: readonly LinearIssueInput[],
+  fallbackNow = Date.now(),
+): LinearIssueRef[] {
+  return mergeLinearIssues([], inputs, fallbackNow);
+}
+
 function normalizeStatus(raw: string): ScreenStatus {
   return VALID_STATUSES.has(raw as ScreenStatus) ? (raw as ScreenStatus) : "pending";
 }
@@ -492,6 +601,13 @@ function mapScreenRow(row: ScreenRow): ScreenRecord {
         (p): p is PrRef => Boolean(p && typeof p === "object" && typeof (p as PrRef).url === "string"),
       )
     : [];
+  const parsedLinear = parseJsonSafe<unknown>(row.linear_issues_json, []);
+  const linearIssues = Array.isArray(parsedLinear)
+    ? parsedLinear.filter(
+        (l): l is LinearIssueRef =>
+          Boolean(l && typeof l === "object" && typeof (l as LinearIssueRef).identifier === "string"),
+      )
+    : [];
   const priority = normalizePriority(row.priority);
 
   const record: ScreenRecord = {
@@ -515,6 +631,9 @@ function mapScreenRow(row: ScreenRow): ScreenRecord {
   }
   if (prs.length > 0) {
     record.prs = prs;
+  }
+  if (linearIssues.length > 0) {
+    record.linearIssues = linearIssues;
   }
   if (parsedItemStates && typeof parsedItemStates === "object" && Object.keys(parsedItemStates).length > 0) {
     record.itemStates = parsedItemStates;
@@ -727,6 +846,7 @@ export class PaletteStore {
         priority TEXT,
         artifacts_json TEXT NOT NULL DEFAULT '[]',
         prs_json TEXT NOT NULL DEFAULT '[]',
+        linear_issues_json TEXT NOT NULL DEFAULT '[]',
         starred_items_json TEXT NOT NULL DEFAULT '[]',
         provenance_json TEXT,
         notes TEXT NOT NULL DEFAULT '',
@@ -850,6 +970,9 @@ export class PaletteStore {
     if (!cols.has("prs_json")) {
       this.db.run("ALTER TABLE screens ADD COLUMN prs_json TEXT NOT NULL DEFAULT '[]';");
     }
+    if (!cols.has("linear_issues_json")) {
+      this.db.run("ALTER TABLE screens ADD COLUMN linear_issues_json TEXT NOT NULL DEFAULT '[]';");
+    }
     const userVersion =
       this.db.query<{ user_version: number }, []>("PRAGMA user_version").get()?.user_version ?? 0;
     if (userVersion < 1) {
@@ -874,6 +997,22 @@ export class PaletteStore {
     `);
 
     try {
+      const existingFts = this.db
+        .query<{ sql: string | null }, []>(
+          "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'screens_fts'",
+        )
+        .get();
+      if (existingFts) {
+        const ftsCols = new Set(
+          this.db
+            .query<{ name: string }, []>("PRAGMA table_info(screens_fts)")
+            .all()
+            .map((c) => c.name),
+        );
+        if (!ftsCols.has("linear_issues")) {
+          this.db.run("DROP TABLE screens_fts;");
+        }
+      }
       this.db.run(`
         CREATE VIRTUAL TABLE IF NOT EXISTS screens_fts USING fts5(
           screen_id UNINDEXED,
@@ -882,6 +1021,7 @@ export class PaletteStore {
           notes,
           tags,
           prs,
+          linear_issues,
           artifacts,
           workspace,
           branch,
@@ -900,6 +1040,7 @@ export class PaletteStore {
     notes: string;
     tags: string;
     prs: string;
+    linear_issues: string;
     artifacts: string;
     workspace: string;
     branch: string;
@@ -929,6 +1070,9 @@ export class PaletteStore {
       notes: screen.notes || "",
       tags: (screen.tags ?? []).join(" "),
       prs: (screen.prs ?? []).map((p) => `${p.title ?? ""} ${p.url} ${p.number ? `#${p.number}` : ""}`).join(" "),
+      linear_issues: (screen.linearIssues ?? [])
+        .map((l) => `${l.identifier} ${l.title ?? ""} ${l.parentIdentifier ?? ""} ${l.state ?? ""} ${l.url ?? ""}`)
+        .join(" "),
       artifacts: (screen.artifacts ?? []).map((a) => `${a.title ?? ""} ${a.path}`).join(" "),
       workspace: screen.workspace || "",
       branch: screen.branch || "",
@@ -940,9 +1084,9 @@ export class PaletteStore {
       const f = this.flattenScreenForFts(screen);
       this.db.run("DELETE FROM screens_fts WHERE screen_id = ?", [screen.id]);
       this.db.run(
-        `INSERT INTO screens_fts (screen_id, title, body, notes, tags, prs, artifacts, workspace, branch)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [screen.id, f.title, f.body, f.notes, f.tags, f.prs, f.artifacts, f.workspace, f.branch],
+        `INSERT INTO screens_fts (screen_id, title, body, notes, tags, prs, linear_issues, artifacts, workspace, branch)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [screen.id, f.title, f.body, f.notes, f.tags, f.prs, f.linear_issues, f.artifacts, f.workspace, f.branch],
       );
     } catch {}
   }
@@ -968,7 +1112,7 @@ export class PaletteStore {
     field: string,
     fromValue: string | null,
     toValue: string | null,
-    actor: "user" | "agent" | "daemon",
+    actor: "user" | "agent" | "system" | "daemon",
     now: number,
     itemId: string | null = null,
   ): void {
@@ -1014,7 +1158,7 @@ export class PaletteStore {
         if (!includeArchived) {
           sql += ` AND s.archived_at IS NULL`;
         }
-        sql += ` ORDER BY bm25(screens_fts, 10.0, 2.0, 4.0, 3.0, 3.0, 2.0, 2.0, 2.0), s.updated_at DESC LIMIT ?`;
+        sql += ` ORDER BY bm25(screens_fts, 0.0, 10.0, 2.0, 4.0, 3.0, 3.0, 4.0, 2.0, 2.0, 2.0), s.updated_at DESC LIMIT ?`;
         params.push(limit);
         const rows = this.db.query<ScreenRow, Array<string | number>>(sql).all(...params);
         if (rows.length > 0) return rows.map(mapScreenRow);
@@ -1024,10 +1168,10 @@ export class PaletteStore {
     }
 
     const like = `%${q.toLowerCase()}%`;
-    const params: Array<string | number> = [like, like, like, like];
+    const params: Array<string | number> = [like, like, like, like, like];
     let sql = `
       SELECT * FROM screens
-      WHERE (LOWER(title) LIKE ? OR LOWER(notes) LIKE ? OR LOWER(workspace) LIKE ? OR LOWER(spec_json) LIKE ?)
+      WHERE (LOWER(title) LIKE ? OR LOWER(notes) LIKE ? OR LOWER(workspace) LIKE ? OR LOWER(spec_json) LIKE ? OR LOWER(linear_issues_json) LIKE ?)
     `;
     if (ws) {
       sql += ` AND workspace = ?`;
@@ -1244,6 +1388,28 @@ export class PaletteStore {
       ...(Array.isArray(input.prs) ? input.prs : []),
     ];
     const prs = rawPrs.length > 0 ? mergePrs([], rawPrs, now) : [];
+    const rawLinearIssues: LinearIssueInput[] = [
+      ...(Array.isArray(input.spec.linearIssues) ? input.spec.linearIssues : []),
+      ...(Array.isArray(input.linearIssues) ? input.linearIssues : []),
+    ];
+    if (Array.isArray(input.spec.blocks)) {
+      const attachBlockId = (entry: LinearIssueInput, blockId: string): LinearIssueInput =>
+        typeof entry === "string"
+          ? { ...parseLinearUrlMeta(entry), blockId }
+          : { ...entry, blockId: entry.blockId || blockId };
+      for (const block of input.spec.blocks) {
+        if (!block || typeof block !== "object" || typeof block.id !== "string" || !block.id) continue;
+        if (block.linearIssue !== undefined) {
+          rawLinearIssues.push(attachBlockId(block.linearIssue, block.id));
+        }
+        if (Array.isArray(block.linearIssues)) {
+          for (const entry of block.linearIssues) {
+            rawLinearIssues.push(attachBlockId(entry, block.id));
+          }
+        }
+      }
+    }
+    const linearIssues = rawLinearIssues.length > 0 ? normalizeLinearIssues(rawLinearIssues, now) : [];
 
     const tx = this.db.transaction(() => {
       this.db.run(
@@ -1258,8 +1424,8 @@ export class PaletteStore {
 
       this.db.run(
         `INSERT INTO screens
-          (id, workspace, repo_path, branch, tag, tags_json, priority, artifacts_json, prs_json, starred_items_json, provenance_json, notes, superseded_by, mode, status, title, spec_json, response_json, created_at, updated_at, answered_at, delivered_at, archived_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, '', NULL, ?, ?, ?, ?, NULL, ?, ?, NULL, NULL, NULL)`,
+          (id, workspace, repo_path, branch, tag, tags_json, priority, artifacts_json, prs_json, linear_issues_json, starred_items_json, provenance_json, notes, superseded_by, mode, status, title, spec_json, response_json, created_at, updated_at, answered_at, delivered_at, archived_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, '', NULL, ?, ?, ?, ?, NULL, ?, ?, NULL, NULL, NULL)`,
         [
           id,
           workspace,
@@ -1270,6 +1436,7 @@ export class PaletteStore {
           priority,
           JSON.stringify(artifacts),
           JSON.stringify(prs),
+          JSON.stringify(linearIssues),
           provenanceJson,
           mode,
           status,
@@ -1298,6 +1465,7 @@ export class PaletteStore {
     if (priority) record.priority = priority;
     if (artifacts.length > 0) record.artifacts = artifacts;
     if (prs.length > 0) record.prs = prs;
+    if (linearIssues.length > 0) record.linearIssues = linearIssues;
     if (repoPath) record.repoPath = repoPath;
     if (branch) record.branch = branch;
     if (tag) record.tag = tag;
@@ -1497,7 +1665,12 @@ export class PaletteStore {
     return this.getScreen(screenId);
   }
 
-  private applyUpdateScreen(id: string, patch: ScreenUpdatePatch, now: number): ScreenRecord | null {
+  private applyUpdateScreen(
+    id: string,
+    patch: ScreenUpdatePatch,
+    now: number,
+    actor: "user" | "agent" | "system" = "user",
+  ): ScreenRecord | null {
     const existing = this.getScreen(id);
     if (!existing) return null;
 
@@ -1550,6 +1723,31 @@ export class PaletteStore {
     if (Array.isArray(patch.removePrIds) && patch.removePrIds.length > 0) {
       const toRemove = new Set(patch.removePrIds.map((x) => x.trim()));
       nextPrs = nextPrs.filter((p) => !toRemove.has(p.id) && !toRemove.has(p.url));
+    }
+
+    let nextLinearIssues: LinearIssueRef[] = [...(existing.linearIssues ?? [])];
+    if (patch.linearIssues === null) {
+      nextLinearIssues = [];
+    } else if (Array.isArray(patch.linearIssues)) {
+      nextLinearIssues = normalizeLinearIssues(patch.linearIssues, now);
+    }
+    if (Array.isArray(patch.addLinearIssues) && patch.addLinearIssues.length > 0) {
+      nextLinearIssues = mergeLinearIssues(nextLinearIssues, patch.addLinearIssues, now);
+    }
+    if (Array.isArray(patch.removeLinearIssueIds) && patch.removeLinearIssueIds.length > 0) {
+      const rawRemove = new Set(patch.removeLinearIssueIds.map((x) => x.trim()));
+      const upperRemove = new Set(
+        patch.removeLinearIssueIds.map((x) => {
+          const meta = parseLinearUrlMeta(x);
+          return (meta.identifier ?? x.trim()).toUpperCase();
+        }),
+      );
+      nextLinearIssues = nextLinearIssues.filter(
+        (l) =>
+          !rawRemove.has(l.id) &&
+          !upperRemove.has(l.identifier.toUpperCase()) &&
+          !(l.url && rawRemove.has(l.url)),
+      );
     }
 
     const nextStarredItems =
@@ -1708,7 +1906,7 @@ export class PaletteStore {
 
     this.db.run(
       `UPDATE screens
-       SET title = ?, workspace = ?, tags_json = ?, priority = ?, artifacts_json = ?, prs_json = ?, starred_items_json = ?, item_states_json = ?, item_priorities_json = ?, actionable_overrides_json = ?, item_attachments_json = ?, status = ?, notes = ?, superseded_by = ?, archived_at = ?, response_json = ?, updated_at = ?
+       SET title = ?, workspace = ?, tags_json = ?, priority = ?, artifacts_json = ?, prs_json = ?, linear_issues_json = ?, starred_items_json = ?, item_states_json = ?, item_priorities_json = ?, actionable_overrides_json = ?, item_attachments_json = ?, status = ?, notes = ?, superseded_by = ?, archived_at = ?, response_json = ?, updated_at = ?
        WHERE id = ?`,
       [
         nextTitle,
@@ -1717,6 +1915,7 @@ export class PaletteStore {
         nextPriority,
         JSON.stringify(nextArtifacts),
         JSON.stringify(nextPrs),
+        JSON.stringify(nextLinearIssues),
         JSON.stringify(nextStarredItems),
         JSON.stringify(nextItemStates),
         JSON.stringify(nextItemPriorities),
@@ -1775,13 +1974,13 @@ export class PaletteStore {
     }
 
     if (nextStatus !== existing.status) {
-      this.recordEvent(id, "status", existing.status, nextStatus, "user", now);
+      this.recordEvent(id, "status", existing.status, nextStatus, actor, now);
     }
     if ((nextPriority ?? null) !== (existing.priority ?? null)) {
-      this.recordEvent(id, "priority", existing.priority ?? null, nextPriority ?? null, "user", now);
+      this.recordEvent(id, "priority", existing.priority ?? null, nextPriority ?? null, actor, now);
     }
     if (Boolean(nextArchivedAt) !== Boolean(existing.archivedAt)) {
-      this.recordEvent(id, "archived", existing.archivedAt ? "true" : "false", nextArchivedAt ? "true" : "false", "user", now);
+      this.recordEvent(id, "archived", existing.archivedAt ? "true" : "false", nextArchivedAt ? "true" : "false", actor, now);
     }
 
     const updated = this.getScreen(id);
@@ -1789,20 +1988,28 @@ export class PaletteStore {
     return updated;
   }
 
-  updateScreen(id: string, patch: ScreenUpdatePatch): ScreenRecord | null {
+  updateScreen(
+    id: string,
+    patch: ScreenUpdatePatch,
+    actor: "user" | "agent" | "system" = "user",
+  ): ScreenRecord | null {
     const now = Date.now();
-    const tx = this.db.transaction(() => this.applyUpdateScreen(id, patch, now));
+    const tx = this.db.transaction(() => this.applyUpdateScreen(id, patch, now, actor));
     return tx();
   }
 
-  bulkUpdateScreens(ids: string[], patch: ScreenUpdatePatch): ScreenRecord[] {
+  bulkUpdateScreens(
+    ids: string[],
+    patch: ScreenUpdatePatch,
+    actor: "user" | "agent" | "system" = "user",
+  ): ScreenRecord[] {
     if (!Array.isArray(ids) || ids.length === 0) return [];
     const now = Date.now();
     const tx = this.db.transaction(() => {
       const updated: ScreenRecord[] = [];
       for (const id of ids) {
         if (typeof id !== "string" || !id) continue;
-        const rec = this.applyUpdateScreen(id, patch, now);
+        const rec = this.applyUpdateScreen(id, patch, now, actor);
         if (rec) updated.push(rec);
       }
       return updated;
@@ -2074,6 +2281,32 @@ export class PaletteStore {
         lines.push(
           `- **Artifacts:** ${screen.artifacts
             .map((a) => (a.title ? `${a.title} (\`${a.path}\`)` : `\`${a.path}\``))
+            .join(", ")}`,
+        );
+      }
+      if (screen.prs && screen.prs.length > 0) {
+        lines.push(
+          `- **PRs:** ${screen.prs
+            .map((p) => {
+              const label = p.number ? `#${p.number}${p.title ? ` ${p.title}` : ""}` : p.title || p.url;
+              const status = p.status ? ` (${p.status})` : "";
+              const scope = p.blockId ? ` [block: \`${p.blockId}\`]` : "";
+              return `[${label}](${p.url})${status}${scope}`;
+            })
+            .join(", ")}`,
+        );
+      }
+      if (screen.linearIssues && screen.linearIssues.length > 0) {
+        lines.push(
+          `- **Linear Issues:** ${screen.linearIssues
+            .map((l) => {
+              const base = l.url ? `[${l.identifier}](${l.url})` : `\`${l.identifier}\``;
+              const title = l.title ? ` ${l.title}` : "";
+              const state = l.state ? ` (${l.state})` : "";
+              const parent = l.parentIdentifier ? ` ↳ parent \`${l.parentIdentifier}\`` : "";
+              const scope = l.blockId ? ` [block: \`${l.blockId}\`]` : "";
+              return `${base}${title}${state}${parent}${scope}`;
+            })
             .join(", ")}`,
         );
       }

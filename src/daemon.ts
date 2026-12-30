@@ -34,6 +34,7 @@ import {
   type AttachmentRef,
   type DispatchJobRecord,
   type ItemPriority,
+  type LinearIssueInput,
   type LiveAgentSession,
   type PaletteBlock,
   type PaletteSpec,
@@ -959,6 +960,46 @@ function formatExecutePrompt(screen: ScreenRecord, response: ScreenResponse): st
     );
   }
 
+  if (screen.prs && screen.prs.length > 0) {
+    const relevantPrs =
+      selected.length > 0
+        ? screen.prs.filter((p) => !p.blockId || selected.includes(p.blockId))
+        : screen.prs;
+    if (relevantPrs.length > 0) {
+      lines.push(
+        `Linked PRs:\n${relevantPrs
+          .map((p) => {
+            const label = p.number ? `#${p.number}${p.title ? ` ${p.title}` : ""}` : p.title || p.url;
+            const status = p.status ? ` (${p.status})` : "";
+            const scope = p.blockId ? ` [${blockTitles.get(p.blockId) || p.blockId}]` : "";
+            return `- ${label}${status}${scope}: ${p.url}`;
+          })
+          .join("\n")}`,
+      );
+    }
+  }
+
+  if (screen.linearIssues && screen.linearIssues.length > 0) {
+    const relevantLinear =
+      selected.length > 0
+        ? screen.linearIssues.filter((l) => !l.blockId || selected.includes(l.blockId))
+        : screen.linearIssues;
+    if (relevantLinear.length > 0) {
+      lines.push(
+        `Linked Linear issues:\n${relevantLinear
+          .map((l) => {
+            const title = l.title ? ` — ${l.title}` : "";
+            const state = l.state ? ` (${l.state})` : "";
+            const parent = l.parentIdentifier ? ` [parent: ${l.parentIdentifier}]` : "";
+            const scope = l.blockId ? ` [block: ${blockTitles.get(l.blockId) || l.blockId}]` : "";
+            const url = l.url ? ` ${l.url}` : "";
+            return `- ${l.identifier}${title}${state}${parent}${scope}${url}`;
+          })
+          .join("\n")}`,
+      );
+    }
+  }
+
   const noteImgs = response.attachments?.["_note"] ?? screen.itemAttachments?.["_note"] ?? [];
   if (noteImgs.length > 0) {
     lines.push(`Attached note image(s): ${noteImgs.map((a) => a.path).join(", ")}`);
@@ -967,13 +1008,14 @@ function formatExecutePrompt(screen: ScreenRecord, response: ScreenResponse): st
   const itemArgs = selected.length > 0 ? ` ${selected.join(" ")}` : "";
   const useReviewStage = loadConfig().features.reviewStage;
   lines.push("");
-  lines.push("When finished, update the stage in mAIstro (attach any created/updated docs or deliverables via --artifact <absPath>):");
+  lines.push("When finished, update the stage in mAIstro (attach deliverables via --artifact <absPath>, PRs via --pr <prUrl>, or Linear issues via `maistro linear add <screenId> <urlOrKey> [--block <itemId>]`):");
   if (useReviewStage) {
-    lines.push(`- Ready for review (default for code/plan changes): maistro review ${screen.id}${itemArgs} --note "<brief summary>" [--artifact <absPath>]`);
-    lines.push(`- Fully done (no review needed): maistro done ${screen.id}${itemArgs} --note "<brief summary>" [--artifact <absPath>]`);
+    lines.push(`- Ready for review (default for code/plan changes): maistro review ${screen.id}${itemArgs} --note "<brief summary>" [--artifact <absPath>] [--pr <prUrl>] [--linear <urlOrKey>]`);
+    lines.push(`- Fully done (no review needed): maistro done ${screen.id}${itemArgs} --note "<brief summary>" [--artifact <absPath>] [--pr <prUrl>] [--linear <urlOrKey>]`);
   } else {
-    lines.push(`- Mark done: maistro done ${screen.id}${itemArgs} --note "<brief summary>" [--artifact <absPath>]`);
+    lines.push(`- Mark done: maistro done ${screen.id}${itemArgs} --note "<brief summary>" [--artifact <absPath>] [--pr <prUrl>] [--linear <urlOrKey>]`);
   }
+  lines.push(`- Attach Linear issue/sub-issue anytime: maistro linear add ${screen.id} <urlOrKey> [--block <itemId>]`);
   if (selected.length > 0) {
     lines.push(`- Failed/blocked: maistro item-state ${screen.id} ${selected[0]} failed --note "<reason>"`);
   }
@@ -1985,6 +2027,7 @@ async function handleFetch(
           priority?: ItemPriority;
           artifacts?: ArtifactInput[];
           prs?: PrInput[];
+          linearIssues?: LinearIssueInput[];
           provenance?: ScreenProvenance;
           open?: boolean;
           silent?: boolean;
@@ -2013,6 +2056,7 @@ async function handleFetch(
           priority: body.priority,
           artifacts: body.artifacts,
           prs: body.prs,
+          linearIssues: body.linearIssues,
           provenance,
         });
 
@@ -2103,7 +2147,12 @@ async function handleFetch(
         ) {
           return Response.json({ ok: false, error: "Expected { ids: string[], patch: object }" }, { status: 400 });
         }
-        const records = store.bulkUpdateScreens(body.ids, body.patch);
+        const rawBulkActor = req.headers.get("x-maistro-actor")?.trim().toLowerCase();
+        const bulkActor: "user" | "agent" | "system" =
+          rawBulkActor === "agent" || rawBulkActor === "system" || rawBulkActor === "user"
+            ? rawBulkActor
+            : "user";
+        const records = store.bulkUpdateScreens(body.ids, body.patch, bulkActor);
         for (const r of records) {
           cancelPendingWaiterAck(r.id, false);
           closeWaitersIfTerminal(r);
@@ -3133,7 +3182,10 @@ async function handleFetch(
             store.ackActiveJobsForScreen(screenId, "running");
           }
         }
-        const updated = store.updateScreen(screenId, patch);
+        const rawActor = req.headers.get("x-maistro-actor")?.trim().toLowerCase();
+        const actor: "user" | "agent" | "system" =
+          rawActor === "agent" || rawActor === "system" || rawActor === "user" ? rawActor : "user";
+        const updated = store.updateScreen(screenId, patch, actor);
         if (!updated) {
           return Response.json({ ok: false, error: "Screen not found" }, { status: 404 });
         }

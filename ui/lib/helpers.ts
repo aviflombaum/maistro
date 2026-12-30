@@ -2,6 +2,8 @@ import type { MouseEvent as ReactMouseEvent } from "react";
 import type {
   ArtifactRef,
   ItemPriority,
+  LinearIssueRef,
+  LinearIssueStateType,
   PaletteBlock,
   PaletteSpec,
   ScreenRecord,
@@ -157,8 +159,60 @@ export function canEditResponses(screen: Pick<ScreenRecord, "status" | "archived
     (screen.status === "pending" ||
       screen.status === "shown" ||
       screen.status === "answered" ||
-      screen.status === "waiting")
+      screen.status === "waiting" ||
+      screen.status === "review")
   );
+}
+
+export function getLinearStateTone(
+  stateType?: LinearIssueStateType,
+  state?: string,
+): { dot: string; badge: string } {
+  const normalized = (state ?? "").trim().toLowerCase();
+  if (stateType === "completed" || /\b(done|completed?)\b/.test(normalized)) {
+    return {
+      dot: "bg-emerald-500",
+      badge:
+        "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/15",
+    };
+  }
+  if (
+    stateType === "started" ||
+    /\b(in[\s_-]?progress|in[\s_-]?review|started|active)\b/.test(normalized)
+  ) {
+    return {
+      dot: "bg-amber-500",
+      badge:
+        "border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300 hover:bg-amber-500/15",
+    };
+  }
+  if (
+    stateType === "canceled" ||
+    /\b(cancel(?:ed|led)?|duplicate|wontfix)\b/.test(normalized)
+  ) {
+    return {
+      dot: "bg-rose-500",
+      badge:
+        "border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-300 hover:bg-rose-500/15",
+    };
+  }
+  return {
+    dot: "bg-slate-400 dark:bg-slate-500",
+    badge: "border-border bg-muted/60 text-foreground/85 hover:bg-muted",
+  };
+}
+
+export function formatLinearIssueLabel(
+  issue: Pick<LinearIssueRef, "identifier" | "url">,
+): string {
+  const id = issue.identifier?.trim();
+  if (id) return id;
+  if (issue.url) {
+    const match = issue.url.match(/\/issue\/([A-Za-z][A-Za-z0-9]*-\d+)/i);
+    if (match?.[1]) return match[1].toUpperCase();
+    return issue.url;
+  }
+  return "Linear";
 }
 
 export const STATUS_META: Record<

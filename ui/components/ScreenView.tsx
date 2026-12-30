@@ -31,6 +31,7 @@ import {
   Pencil,
   Play,
   Plus,
+  RotateCcw,
   Scale,
   Send,
   Sparkles,
@@ -38,6 +39,7 @@ import {
   StickyNote,
   Tag,
   Terminal,
+  Ticket,
   Workflow,
   X,
   Zap,
@@ -52,6 +54,8 @@ import type {
   ChoiceBlock,
   CompareBlock,
   ItemPriority,
+  LinearIssueInput,
+  LinearIssueRef,
   LiveAgentSession,
   MetricsBlock,
   PaletteBlock,
@@ -68,9 +72,11 @@ import type {
 } from "../../src/types.ts";
 import {
   copyToClipboard,
+  formatLinearIssueLabel,
   formatRelativeTime,
   formatShortPath,
   getArtifactDisplayName,
+  getLinearStateTone,
   getScreenEffort,
   getScreenHarness,
   getScreenModel,
@@ -295,6 +301,11 @@ export function ScreenView({
   const [artifactPopoverOpen, setArtifactPopoverOpen] = useState(false);
   const [artifactPathInput, setArtifactPathInput] = useState("");
   const [artifactTitleInput, setArtifactTitleInput] = useState("");
+
+  // Linked Linear issues state
+  const [linearPopoverOpen, setLinearPopoverOpen] = useState(false);
+  const [linearRefInput, setLinearRefInput] = useState("");
+  const [linearTitleInput, setLinearTitleInput] = useState("");
 
   // Persistent Notes state
   const [notesDraft, setNotesDraft] = useState(screen.notes ?? "");
@@ -1143,6 +1154,8 @@ export function ScreenView({
   const screenArtifacts = screen.artifacts ?? [];
   const screenPrs = screen.prs ?? [];
   const topLevelPrs = screenPrs.filter((p) => !p.blockId);
+  const screenLinearIssues = screen.linearIssues ?? [];
+  const topLevelLinear = screenLinearIssues.filter((i) => !i.blockId);
   const statusMeta = STATUS_META[screen.status];
 
   const queuedBlockedEntries = useMemo(
@@ -1170,6 +1183,34 @@ export function ScreenView({
   const handleRemovePr = (pr: PrRef) => {
     onUpdateScreen(screen.id, { removePrIds: [pr.id] });
     showToast("success", "Removed PR link");
+  };
+
+  const handleAddLinearIssue = () => {
+    const rawRef = linearRefInput.trim();
+    if (!rawRef) return;
+    const rawTitle = linearTitleInput.trim();
+    const isUrl = /^https?:\/\//i.test(rawRef) || /^linear\.app\//i.test(rawRef);
+    const entry: LinearIssueInput = isUrl
+      ? {
+          url: /^https?:\/\//i.test(rawRef) ? rawRef : `https://${rawRef}`,
+          ...(rawTitle ? { title: rawTitle } : {}),
+          addedBy: "user",
+        }
+      : {
+          identifier: rawRef.toUpperCase(),
+          ...(rawTitle ? { title: rawTitle } : {}),
+          addedBy: "user",
+        };
+    onUpdateScreen(screen.id, { addLinearIssues: [entry] });
+    setLinearRefInput("");
+    setLinearTitleInput("");
+    setLinearPopoverOpen(false);
+    showToast("success", "Linked Linear issue");
+  };
+
+  const handleRemoveLinearIssue = (issue: LinearIssueRef) => {
+    onUpdateScreen(screen.id, { removeLinearIssueIds: [issue.id] });
+    showToast("success", "Removed Linear issue link");
   };
 
   const handleAddArtifact = () => {
@@ -1406,6 +1447,10 @@ export function ScreenView({
                   <DropdownMenuItem onClick={() => setArtifactPopoverOpen(true)}>
                     <FilePlus2 className="size-3.5 text-muted-foreground" />
                     <span>Link file or URL…</span>
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => setLinearPopoverOpen(true)}>
+                    <Ticket className="size-3.5 text-muted-foreground" />
+                    <span>Link Linear issue…</span>
                   </DropdownMenuItem>
                   {(screen.status === "review" ||
                     screen.status === "done" ||
@@ -1671,6 +1716,68 @@ export function ScreenView({
               </PopoverContent>
             </Popover>
 
+            {/* Link Linear Issue Popover */}
+            <Popover open={linearPopoverOpen} onOpenChange={setLinearPopoverOpen}>
+              <PopoverTrigger asChild>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  className="h-6 gap-1 px-1.5 text-[11px] text-muted-foreground hover:text-foreground"
+                  title="Link Linear issue by key or URL"
+                >
+                  <Ticket className="size-3" />
+                  {screenLinearIssues.length === 0 ? "Link Linear" : "+"}
+                </Button>
+              </PopoverTrigger>
+              <PopoverContent align="start" className="w-80 space-y-2.5 p-3">
+                <div className="space-y-1">
+                  <div className="text-[11px] font-semibold text-foreground">Link Linear Issue</div>
+                  <p className="text-[10.5px] text-muted-foreground">
+                    Paste a Linear issue URL or key (e.g. ENG-870) to attach it to this ticket.
+                  </p>
+                </div>
+                <div className="space-y-1.5">
+                  <Input
+                    autoFocus
+                    placeholder="ENG-870 or https://linear.app/…/issue/ENG-870/…"
+                    value={linearRefInput}
+                    onChange={(e) => setLinearRefInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        handleAddLinearIssue();
+                      }
+                    }}
+                    className="h-7 font-mono text-[11px]"
+                  />
+                  <div className="flex items-center gap-1.5">
+                    <Input
+                      placeholder="Optional title"
+                      value={linearTitleInput}
+                      onChange={(e) => setLinearTitleInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          handleAddLinearIssue();
+                        }
+                      }}
+                      className="h-7 text-xs"
+                    />
+                    <Button
+                      type="button"
+                      size="xs"
+                      onClick={handleAddLinearIssue}
+                      disabled={!linearRefInput.trim()}
+                      className="h-7 shrink-0 px-2.5"
+                    >
+                      Add
+                    </Button>
+                  </div>
+                </div>
+              </PopoverContent>
+            </Popover>
+
             {/* Timestamp */}
             <div className="ml-auto flex items-center gap-2 text-[11px] text-muted-foreground">
               <span className="tabular-nums">
@@ -1875,6 +1982,111 @@ export function ScreenView({
                           </button>
                         </TooltipTrigger>
                         <TooltipContent>Remove link</TooltipContent>
+                      </Tooltip>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {topLevelLinear.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5 pt-1">
+              <span className="text-[10.5px] font-medium uppercase tracking-wider text-muted-foreground mr-0.5">
+                Linear
+              </span>
+              {topLevelLinear.map((issue) => {
+                const label = formatLinearIssueLabel(issue);
+                const tone = getLinearStateTone(issue.stateType, issue.state);
+                const copyValue = issue.url || label;
+                const tooltipText = [
+                  label,
+                  issue.title,
+                  issue.state ? `[${issue.state}]` : undefined,
+                  issue.url,
+                ]
+                  .filter(Boolean)
+                  .join(" · ");
+                return (
+                  <div
+                    key={issue.id}
+                    className={cn(
+                      "group inline-flex max-w-full items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] transition-colors",
+                      tone.badge,
+                    )}
+                  >
+                    {issue.url ? (
+                      <a
+                        href={issue.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        title={tooltipText}
+                        className="inline-flex min-w-0 items-center gap-1.5 hover:underline"
+                      >
+                        <span className={cn("size-1.5 shrink-0 rounded-full", tone.dot)} />
+                        <span className="shrink-0 font-mono font-semibold">{label}</span>
+                        {issue.title && (
+                          <span className="max-w-[200px] truncate font-medium opacity-90">
+                            {issue.title}
+                          </span>
+                        )}
+                        {issue.state && (
+                          <span className="shrink-0 rounded bg-background/50 px-1 py-0 text-[9.5px] font-medium opacity-80">
+                            {issue.state}
+                          </span>
+                        )}
+                      </a>
+                    ) : (
+                      <span
+                        title={tooltipText}
+                        className="inline-flex min-w-0 items-center gap-1.5"
+                      >
+                        <span className={cn("size-1.5 shrink-0 rounded-full", tone.dot)} />
+                        <span className="shrink-0 font-mono font-semibold">{label}</span>
+                        {issue.title && (
+                          <span className="max-w-[200px] truncate font-medium opacity-90">
+                            {issue.title}
+                          </span>
+                        )}
+                        {issue.state && (
+                          <span className="shrink-0 rounded bg-background/50 px-1 py-0 text-[9.5px] font-medium opacity-80">
+                            {issue.state}
+                          </span>
+                        )}
+                      </span>
+                    )}
+                    <div className="ml-0.5 flex items-center gap-0.5 border-l border-current/20 pl-1">
+                      <Tooltip>
+                        <TooltipTrigger asChild>
+                          <button
+                            type="button"
+                            onClick={() => void handleCopyFileRef(copyValue)}
+                            className="rounded p-0.5 opacity-75 hover:opacity-100 cursor-pointer"
+                            aria-label={`Copy ${issue.url ? "URL" : "key"} for ${label}`}
+                          >
+                            {copiedRef === copyValue ? (
+                              <Check className="size-2.5" />
+                            ) : (
+                              <Copy className="size-2.5" />
+                            )}
+                          </button>
+                        </TooltipTrigger>
+                        <TooltipContent>
+                          {issue.url ? "Copy Linear URL" : "Copy issue key"}
+                        </TooltipContent>
+                      </Tooltip>
+                      <Tooltip>
+                        <TooltipTrigger asChild>
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveLinearIssue(issue)}
+                            className="rounded p-0.5 opacity-70 hover:text-destructive hover:opacity-100 cursor-pointer"
+                            aria-label={`Unlink ${label}`}
+                          >
+                            <X className="size-2.5" />
+                          </button>
+                        </TooltipTrigger>
+                        <TooltipContent>Remove Linear link</TooltipContent>
                       </Tooltip>
                     </div>
                   </div>
@@ -2090,40 +2302,61 @@ export function ScreenView({
           {features?.reviewStage !== false &&
             (screen.status === "review" ||
               Object.values(screen.itemStates ?? {}).some((st) => st.state === "review")) &&
-            screen.status !== "done" && (
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-purple-500/35 bg-purple-500/10 px-6 py-2.5 text-xs text-purple-900 dark:text-purple-200">
-                <span className="flex items-center gap-2 font-medium">
-                  <Eye className="size-3.5 shrink-0 text-purple-600 dark:text-purple-400" />
-                  <span>Ready for review — sign off to complete, or leave a comment to request changes.</span>
-                </span>
-                <div className="flex items-center gap-1.5">
-                  <Button
-                    type="button"
-                    size="xs"
-                    className="h-7 gap-1 bg-emerald-600 px-2.5 text-xs text-white hover:bg-emerald-700"
-                    onClick={() => {
-                      const nextItemStates: Record<
-                        string,
-                        { state: "done"; updatedAt: number; summary?: string }
-                      > = {};
-                      const now = Date.now();
-                      for (const [id, st] of Object.entries(screen.itemStates ?? {})) {
-                        if (st.state === "review" || st.state === "running" || st.state === "queued") {
-                          nextItemStates[id] = { ...st, state: "done", updatedAt: now };
+            screen.status !== "done" && (() => {
+              const hasUnansweredReviewChoices =
+                screen.status === "review" &&
+                choiceBlocks.length > 0 &&
+                decidedCount < choiceBlocks.length &&
+                Object.keys(screen.itemStates ?? {}).length === 0;
+              return (
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-purple-500/35 bg-purple-500/10 px-6 py-2.5 text-xs text-purple-900 dark:text-purple-200">
+                  <span className="flex items-center gap-2 font-medium">
+                    <Eye className="size-3.5 shrink-0 text-purple-600 dark:text-purple-400" />
+                    <span>
+                      {hasUnansweredReviewChoices
+                        ? "Ready for review — choices below are still editable, or reopen this ticket to continue working."
+                        : "Ready for review — sign off to complete, or leave a comment to request changes."}
+                    </span>
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="xs"
+                      className="h-7 gap-1 border-purple-500/35 bg-background/60 px-2.5 text-xs text-purple-900 hover:bg-purple-500/15 dark:text-purple-200"
+                      onClick={() => onUpdateScreen(screen.id, { status: "shown" })}
+                    >
+                      <RotateCcw className="size-3" />
+                      <span>Reopen</span>
+                    </Button>
+                    <Button
+                      type="button"
+                      size="xs"
+                      className="h-7 gap-1 bg-emerald-600 px-2.5 text-xs text-white hover:bg-emerald-700"
+                      onClick={() => {
+                        const nextItemStates: Record<
+                          string,
+                          { state: "done"; updatedAt: number; summary?: string }
+                        > = {};
+                        const now = Date.now();
+                        for (const [id, st] of Object.entries(screen.itemStates ?? {})) {
+                          if (st.state === "review" || st.state === "running" || st.state === "queued") {
+                            nextItemStates[id] = { ...st, state: "done", updatedAt: now };
+                          }
                         }
-                      }
-                      onUpdateScreen(screen.id, {
-                        status: "done",
-                        ...(Object.keys(nextItemStates).length > 0 ? { itemStates: nextItemStates } : {}),
-                      });
-                    }}
-                  >
-                    <Check className="size-3.5" />
-                    <span>Approve &amp; Complete</span>
-                  </Button>
+                        onUpdateScreen(screen.id, {
+                          status: "done",
+                          ...(Object.keys(nextItemStates).length > 0 ? { itemStates: nextItemStates } : {}),
+                        });
+                      }}
+                    >
+                      <Check className="size-3.5" />
+                      <span>Approve &amp; Complete</span>
+                    </Button>
+                  </div>
                 </div>
-              </div>
-            )}
+              );
+            })()}
 
           {/* Answered status bar */}
           {screen.status === "answered" && (
@@ -2349,6 +2582,67 @@ export function ScreenView({
                               {block.badge}
                             </Badge>
                           )}
+                          {(() => {
+                            const ownLinear = screenLinearIssues.filter((i) => i.blockId === block.id);
+                            if (ownLinear.length === 0) return null;
+                            return ownLinear.map((issue) => {
+                              const label = formatLinearIssueLabel(issue);
+                              const tone = getLinearStateTone(issue.stateType, issue.state);
+                              const tooltip = [
+                                issue.parentIdentifier
+                                  ? `Sub-issue of ${issue.parentIdentifier}`
+                                  : undefined,
+                                label,
+                                issue.title,
+                                issue.state ? `[${issue.state}]` : undefined,
+                                issue.url,
+                              ]
+                                .filter(Boolean)
+                                .join(" · ");
+                              const pillClass = cn(
+                                "inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md border px-1.5 py-0.5 font-mono text-[10px] font-medium leading-none transition-colors",
+                                tone.badge,
+                              );
+                              const content = (
+                                <>
+                                  <span className={cn("size-1.5 shrink-0 rounded-full", tone.dot)} />
+                                  {issue.parentIdentifier && (
+                                    <span className="opacity-65" aria-hidden="true">
+                                      ↳
+                                    </span>
+                                  )}
+                                  <span>{label}</span>
+                                  {issue.state && (
+                                    <span className="font-sans text-[9.5px] opacity-75">
+                                      · {issue.state}
+                                    </span>
+                                  )}
+                                </>
+                              );
+                              return issue.url ? (
+                                <a
+                                  key={issue.id}
+                                  href={issue.url}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  onClick={(e) => e.stopPropagation()}
+                                  title={tooltip}
+                                  className={cn(pillClass, "hover:underline")}
+                                >
+                                  {content}
+                                </a>
+                              ) : (
+                                <span
+                                  key={issue.id}
+                                  onClick={(e) => e.stopPropagation()}
+                                  title={tooltip}
+                                  className={pillClass}
+                                >
+                                  {content}
+                                </span>
+                              );
+                            });
+                          })()}
                           {(() => {
                             const ownPrs = screenPrs.filter((p) => p.blockId === block.id);
                             const effectivePrs = ownPrs.length > 0 ? ownPrs : isActionable ? topLevelPrs : [];

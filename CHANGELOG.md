@@ -4,6 +4,19 @@ All notable changes to **mAIstro** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.0] - 2026-12-30
+
+### Added
+
+- **First-class Linear issues & sub-issues:** Attach Linear tickets to whole screens (`spec.linearIssues`, `maistro linear add <screenId> <urlOrKey>`) and sub-issues to individual tasks/blocks (`block.linearIssue`, `block.linearIssues`, `--block <itemId>`, `--parent <KEY>`). Screen-level issues render as state-colored pills in the header strip (with a **Link Linear** popover), sub-issues render inline on their block rows, `ScreenList` shows Linear key badges, and FTS5 / `⌘K` search, Markdown exports, and dispatched agent prompts include linked Linear issues.
+- **One-click Reopen in Ready for Review banner:** Screens in `review` now include a **Reopen** button next to **Approve & Complete** so prematurely reviewed tickets can be flipped back to Open immediately.
+
+### Fixed
+
+- **Editable choices & checklists on Review tickets:** Screens in `review` status now allow selecting or changing radio choices and checklists (keeping only `done`, `dismissed`, `superseded`, `filed`, `deferred`, and archived tickets read-only).
+- **`maistro review` guard for unanswered decision screens:** Calling `maistro review <screenId>` without `itemId`s now refuses to transition a screen that has unanswered `choice` blocks and no started work unless `--force` is passed.
+- **Accurate `screen_events` actor attribution:** CLI `PATCH` requests now send `X-Maistro-Actor: agent` so agent status transitions are logged as `agent` instead of `user`.
+
 ## [1.6.2] - 2026-12-29
 
 ### Fixed

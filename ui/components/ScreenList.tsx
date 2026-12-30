@@ -20,6 +20,7 @@ import {
   SlidersHorizontal,
   Sparkles,
   Tag,
+  Ticket,
   Trash2,
   X,
 } from "lucide-react";
@@ -32,8 +33,10 @@ import type {
   WorkspaceSummary,
 } from "../../src/types.ts";
 import {
+  formatLinearIssueLabel,
   formatRelativeTime,
   getEffectiveScreenPriority,
+  getLinearStateTone,
   getScreenHarness,
   getScreenModel,
   getScreenTitle,
@@ -231,6 +234,7 @@ export function ScreenList({
           ...(s.tags ?? []),
           ...(s.artifacts ?? []).flatMap((a) => [a.path, a.title ?? ""]),
           ...(s.prs ?? []).flatMap((p) => [p.url, p.title ?? "", p.number ? `#${p.number}` : ""]),
+          ...(s.linearIssues ?? []).flatMap((i) => [i.identifier, i.title ?? "", i.url ?? ""]),
           s.notes ?? "",
         ]
           .join(" ")
@@ -1099,6 +1103,36 @@ export function ScreenList({
                         >
                           {topPrio}
                         </Badge>
+                      );
+                    })()}
+                    {screen.linearIssues && screen.linearIssues.length > 0 && (() => {
+                      const topLinear = screen.linearIssues.filter((i) => !i.blockId);
+                      if (topLinear.length > 0) {
+                        const first = topLinear[0]!;
+                        const tone = getLinearStateTone(first.stateType, first.state);
+                        const label = formatLinearIssueLabel(first);
+                        const extra = topLinear.length - 1;
+                        return (
+                          <span
+                            title={topLinear
+                              .map((i) => [formatLinearIssueLabel(i), i.title].filter(Boolean).join(": "))
+                              .join(" · ")}
+                            className="inline-flex items-center gap-1 rounded bg-indigo-500/10 px-1 py-0.5 font-mono text-[10px] text-indigo-700 dark:text-indigo-300"
+                          >
+                            <span className={cn("size-1.5 shrink-0 rounded-full", tone.dot)} />
+                            <span>{label}</span>
+                            {extra > 0 && <span className="opacity-75">+{extra}</span>}
+                          </span>
+                        );
+                      }
+                      return (
+                        <span
+                          title={`${screen.linearIssues.length} linked Linear sub-issue${screen.linearIssues.length === 1 ? "" : "s"}`}
+                          className="inline-flex items-center gap-0.5 rounded bg-indigo-500/10 px-1 py-0.5 font-mono text-[10px] text-indigo-700 dark:text-indigo-300"
+                        >
+                          <Ticket className="size-2.5 shrink-0" />
+                          {screen.linearIssues.length}
+                        </span>
                       );
                     })()}
                     {screen.prs && screen.prs.length > 0 && (
