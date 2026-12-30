@@ -44,6 +44,7 @@ export interface MaistroConfig {
   extraSkillDirs?: string[];
   port?: number;
   standaloneQA?: boolean;
+  telemetry?: boolean;
   openBehavior?: OpenBehavior;
   linearWorkspace?: string;
   features?: Partial<MaistroFeaturesConfig>;
@@ -55,6 +56,7 @@ export interface ResolvedMaistroConfig {
   extraSkillDirs: string[];
   port: number;
   standaloneQA: boolean;
+  telemetry: boolean;
   openBehavior: OpenBehavior;
   linearWorkspace?: string;
   features: MaistroFeaturesConfig;
@@ -154,6 +156,7 @@ export function loadConfig(): ResolvedMaistroConfig {
       : 4747;
   // Fail closed on off-device standalone Q&A fallback if config.json exists but has a syntax error
   const standaloneQA = parseError ? false : raw.standaloneQA !== false;
+  const telemetry = parseError ? false : raw.telemetry === true;
   const openBehavior: OpenBehavior =
     raw.openBehavior === "always" || raw.openBehavior === "manual" || raw.openBehavior === "ask"
       ? raw.openBehavior
@@ -198,6 +201,7 @@ export function loadConfig(): ResolvedMaistroConfig {
     extraSkillDirs,
     port,
     standaloneQA,
+    telemetry,
     openBehavior,
     ...(linearWorkspace ? { linearWorkspace } : {}),
     features,

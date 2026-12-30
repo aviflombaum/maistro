@@ -6,6 +6,7 @@ import {
   Laptop,
   RefreshCw,
   Settings,
+  Shield,
   Sliders,
   Sparkles,
   Volume2,
@@ -562,7 +563,29 @@ export function SettingsView({
             </div>
           </section>
 
-          {/* 4. macOS App */}
+          {/* 4. Privacy & Diagnostics */}
+          <section className="rounded-xl border border-border bg-card/40 p-5">
+            <div className="mb-3 flex items-center gap-2">
+              <Shield className="size-4 text-primary" />
+              <h2 className="text-sm font-semibold text-foreground">Privacy & Diagnostics</h2>
+              {meta?.envOverrides?.telemetryDisabled && (
+                <Badge variant="outline" className="text-[10px] text-muted-foreground">
+                  Disabled by env
+                </Badge>
+              )}
+            </div>
+            <div className="divide-y divide-border/70">
+              <ToggleRow
+                label="Anonymous Usage & Crash Reports (Opt-In)"
+                description="Send anonymous version, OS, and terminal adapter pings to self-hosted Umami (u.wip.dev) and path-scrubbed crash reports to Sentry. Never sends prompts, ticket contents, repo names, or file paths. Override anytime with MAISTRO_NO_TELEMETRY=1 or DO_NOT_TRACK=1."
+                checked={config.telemetry && !meta?.envOverrides?.telemetryDisabled}
+                disabled={saving || Boolean(meta?.envOverrides?.telemetryDisabled)}
+                onChange={(next) => void applyPatch({ telemetry: next })}
+              />
+            </div>
+          </section>
+
+          {/* 5. macOS App */}
           {isNative && (
             <section className="rounded-xl border border-border bg-card/40 p-5">
               <div className="mb-3 flex items-center gap-2">

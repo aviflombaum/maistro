@@ -476,6 +476,7 @@ export interface UiConfigSnapshot {
   extraSkillDirs: string[];
   port: number;
   standaloneQA: boolean;
+  telemetry: boolean;
   openBehavior: "ask" | "always" | "manual";
   linearWorkspace?: string;
   features: {

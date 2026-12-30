@@ -16,6 +16,11 @@ import {
 } from "./config.ts";
 import { buildOpenUiArgs, resolveNotificationOpenUrl } from "./open-ui.ts";
 import { refreshOpenPrs } from "./github.ts";
+import {
+  captureSentryError,
+  isTelemetryDisabledByEnv,
+  sendUmamiEvent,
+} from "./telemetry.ts";
 import { PaletteStore } from "./store.ts";
 import {
   dispatchTerminalPrompt,
@@ -1534,6 +1539,7 @@ async function handleFetch(
           file,
           envOverrides: {
             ...(process.env.MAISTRO_PORT ? { port: Number(process.env.MAISTRO_PORT) } : {}),
+            ...(isTelemetryDisabledByEnv() ? { telemetryDisabled: true } : {}),
           },
           terminals: {
             ghostty: isTerminalProviderAvailable("ghostty"),
@@ -1564,6 +1570,9 @@ async function handleFetch(
         }
         if (typeof body.standaloneQA === "boolean") {
           patch.standaloneQA = body.standaloneQA;
+        }
+        if (typeof body.telemetry === "boolean") {
+          patch.telemetry = body.telemetry;
         }
         if (body.openBehavior === "ask" || body.openBehavior === "always" || body.openBehavior === "manual") {
           patch.openBehavior = body.openBehavior;
@@ -1610,9 +1619,13 @@ async function handleFetch(
           }
           patch.views = views;
         }
+        const prevTelemetry = loadConfig().telemetry;
         const updated = saveConfig(patch);
         if (patch.extraSkillDirs) {
           cachedSkillsIndex = null;
+        }
+        if (!prevTelemetry && updated.telemetry) {
+          void sendTelemetryStartupPing();
         }
         broadcastState();
         return Response.json({
@@ -3976,3 +3989,67 @@ setInterval(() => {
 console.log(
   `[maistro daemon v${PALETTE_VERSION}] listening on http://127.0.0.1:${server.port}${unixServer && SOCKET_PATH ? ` + unix:${SOCKET_PATH}` : ""}`,
 );
+
+function getAvailableTerminalTag(): string {
+  const active = (["ghostty", "rex", "cmux"] as const).filter((t) =>
+    isTerminalProviderAvailable(t),
+  );
+  return active.length > 0 ? active.join(",") : "none";
+}
+
+function sendTelemetryStartupPing(): Promise<boolean> {
+  if (process.env.MAISTRO_DB_FILE === "none") return Promise.resolve(false);
+  const cfg = loadConfig();
+  return sendUmamiEvent({
+    enabled: cfg.telemetry,
+    eventName: "app_started",
+    url: "/daemon",
+    data: {
+      version: PALETTE_VERSION,
+      os: process.platform,
+      arch: process.arch,
+      terminals: getAvailableTerminalTag(),
+    },
+  });
+}
+
+if (process.env.MAISTRO_DB_FILE !== "none") {
+  void sendTelemetryStartupPing();
+  // Daily anonymous heartbeat while daemon stays up (only when user opted in)
+  setInterval(() => {
+    const cfg = loadConfig();
+    void sendUmamiEvent({
+      enabled: cfg.telemetry,
+      eventName: "daily_active",
+      url: "/daemon",
+      data: {
+        version: PALETTE_VERSION,
+        os: process.platform,
+        arch: process.arch,
+        terminals: getAvailableTerminalTag(),
+      },
+    });
+  }, 24 * 60 * 60 * 1000);
+
+  process.on("uncaughtException", (err) => {
+    console.error("[maistro daemon] uncaughtException:", err);
+    void captureSentryError({
+      enabled: loadConfig().telemetry,
+      error: err,
+      version: PALETTE_VERSION,
+      component: "daemon",
+      tags: { mechanism: "uncaughtException" },
+    });
+  });
+
+  process.on("unhandledRejection", (reason) => {
+    console.error("[maistro daemon] unhandledRejection:", reason);
+    void captureSentryError({
+      enabled: loadConfig().telemetry,
+      error: reason,
+      version: PALETTE_VERSION,
+      component: "daemon",
+      tags: { mechanism: "unhandledRejection" },
+    });
+  });
+}

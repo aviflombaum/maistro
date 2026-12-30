@@ -26,6 +26,7 @@ import { Button } from "./components/ui/button.tsx";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "./components/ui/tooltip.tsx";
 import { getScreenTitle, isModifiedClick, isParkedStatus, isStaleStatus, pickDefaultActiveScreen } from "./lib/helpers.ts";
 import { cn } from "./lib/utils.ts";
+import { configureBrowserTelemetry } from "./lib/telemetry.ts";
 import { useInboxHistory } from "./lib/useInboxHistory.ts";
 import {
   clearAllNotifications,
@@ -56,6 +57,7 @@ const DEFAULT_UI_CONFIG: UiConfigSnapshot = {
   extraSkillDirs: [],
   port: 4747,
   standaloneQA: true,
+  telemetry: false,
   openBehavior: "ask",
   features: {
     reviewStage: true,
@@ -272,6 +274,10 @@ function App() {
   const toastTimersRef = useRef<Map<string, number>>(new Map());
 
   routeRef.current = route;
+
+  useEffect(() => {
+    configureBrowserTelemetry(uiConfig.telemetry, version);
+  }, [uiConfig.telemetry, version]);
 
   // Apply theme class on <html>
   useEffect(() => {

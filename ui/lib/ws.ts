@@ -562,7 +562,7 @@ export interface ConfigResponse {
   config?: import("../../src/types.ts").UiConfigSnapshot;
   configPath?: string;
   file?: { exists: boolean; valid: boolean; error?: string };
-  envOverrides?: { port?: number };
+  envOverrides?: { port?: number; telemetryDisabled?: boolean };
   terminals?: { ghostty: boolean; rex: boolean; cmux: boolean };
   requiresRestart?: boolean;
   error?: string;
@@ -583,6 +583,7 @@ export async function updateConfig(
     extraSkillDirs: string[];
     port: number;
     standaloneQA: boolean;
+    telemetry: boolean;
     openBehavior: "ask" | "always" | "manual";
     linearWorkspace: string | null;
     features: Partial<import("../../src/types.ts").UiConfigSnapshot["features"]>;
